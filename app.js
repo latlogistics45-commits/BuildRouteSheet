@@ -258,6 +258,7 @@ async function loadDrivers() {
     const rows = await fetchSheetRows(settings.sheetId, settings.driversTab);
     const map = new Map();
     const loose = new Map(); // looseKey -> goesBy, or null when two drivers collide
+    const list = [];
     for (const r of rows.slice(1)) {
       const cortex = norm(r[0]);
       const goesBy = String(r[1] || '').trim();
@@ -265,10 +266,12 @@ async function loadDrivers() {
       if (!map.has(cortex)) map.set(cortex, goesBy);
       const k = looseKey(r[0]);
       if (k) loose.set(k, loose.has(k) && loose.get(k) !== goesBy ? null : goesBy);
+      list.push({ full: String(r[0]).trim(), tokens: nameTokens(r[0]), goesBy });
     }
     if (!map.size) throw new Error('no names found');
     state.drivers = map;
     state.driversLoose = loose;
+    state.driverList = list;
     $('driversStatus').textContent = `Drivers list loaded: ${map.size} names from the ${settings.driversTab} tab.`;
   } catch (e) {
     state.drivers = new Map();
@@ -284,6 +287,55 @@ function looseKey(full) {
   return norm(firstLast(s.replace(SUFFIX, '')));
 }
 
+// ---------- fuzzy driver matching ----------
+// "Michael Vetter" vs "Michael Vetter Cummingford": the exact and first+last-word checks
+// miss it, so as a last resort we accept
+//   1. a two-name match: same first name, and the last name of one appears in the other
+//      (each name may differ by one letter if it's 5+ letters long), or
+//   2. a 95%-alike match on the whole name (one typo in a long name).
+// Only a single, unambiguous best candidate is accepted.
+function nameTokens(full) {
+  return norm(String(full || '').replace(/[-.']/g, ' ').replace(SUFFIX, '')).split(' ').filter(Boolean);
+}
+function editDistance(a, b) {
+  const prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let diag = prev[0];
+    prev[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = prev[j];
+      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + (a[i - 1] === b[j - 1] ? 0 : 1));
+      diag = tmp;
+    }
+  }
+  return prev[b.length];
+}
+const similarity = (a, b) => (a === b ? 1 : 1 - editDistance(a, b) / Math.max(a.length, b.length, 1));
+const tokenEq = (a, b) => a === b || (Math.min(a.length, b.length) >= 5 && editDistance(a, b) <= 1);
+
+function fuzzyDriver(full) {
+  const t = nameTokens(full);
+  if (t.length < 2 || !state.driverList) return null;
+  const joined = t.join(' ');
+  let best = null, bestScore = 0, tie = false;
+  for (const d of state.driverList) {
+    if (d.tokens.length < 2) continue;
+    let score = 0;
+    if (tokenEq(t[0], d.tokens[0])) {
+      const lastIn = (x, ys) => ys.slice(1).some((y) => tokenEq(x, y));
+      if (lastIn(t[t.length - 1], d.tokens) || lastIn(d.tokens[d.tokens.length - 1], t)) {
+        // more shared names = stronger match
+        score = 1 + t.slice(1).filter((x) => d.tokens.slice(1).some((y) => tokenEq(x, y))).length;
+      }
+    }
+    if (!score && similarity(joined, d.tokens.join(' ')) >= 0.95) score = 1;
+    if (!score) continue;
+    if (score > bestScore) { best = d; bestScore = score; tie = false; }
+    else if (score === bestScore && d.goesBy !== best.goesBy) tie = true;
+  }
+  return best && !tie ? best : null;
+}
+
 function preferredName(daFull, altFull) {
   const tries = [...nameCandidates(daFull), ...nameCandidates(altFull)];
   for (const n of tries) if (state.drivers && state.drivers.has(n)) return { name: state.drivers.get(n), matched: true };
@@ -291,6 +343,10 @@ function preferredName(daFull, altFull) {
     const k = looseKey(full);
     const v = k && state.driversLoose && state.driversLoose.get(k);
     if (v) return { name: v, matched: true };
+  }
+  for (const full of [daFull, altFull]) {
+    const d = full && fuzzyDriver(full);
+    if (d) return { name: d.goesBy, matched: true, fuzzy: `${full} → ${d.full}` };
   }
   return { name: firstLast(daFull || altFull), matched: false };
 }
@@ -320,6 +376,7 @@ function build() {
 
   const cycles = new Map();
   const unmatched = [];
+  const fuzzy = [];
   const rules = prefixTabRules();
   for (const [route, e] of byRoute) {
     const r = e.first;
@@ -330,11 +387,12 @@ function build() {
     const altFull = d ? String(d['driver name'] || '').split('|')[0] : '';
     const who = daFull || altFull ? preferredName(daFull, altFull) : { name: '', matched: true };
     if (!who.matched) unmatched.push(`${route}: ${daFull || altFull}`);
+    if (who.fuzzy) fuzzy.push(`${route}: ${who.fuzzy}`);
     const off = label === 'C0' ? settings.offC0 : label === 'C1' ? settings.offC1 : settings.offOther;
     const start = parseTimeMinutes(r['start time']);
     const pk = r['packages'];
     const row = {
-      driver: who.name, matched: who.matched, cx: route,
+      driver: who.name, matched: who.matched, fuzzy: who.fuzzy || '', cx: route,
       staging: padStaging(r['staging']),
       leave: start == null ? '' : fmtHHMM(start - Number(off)),
       packages: pk === '' ? '' : (isNaN(+pk) ? pk : +pk),
@@ -366,10 +424,14 @@ function build() {
     const label = rules.get(key.pfx) || (counts ? [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0] : (sched ? 'Other' : 'Routes'));
     const names = String(d['driver name'] || '').split('|').map((s) => s.trim()).filter(Boolean);
     const whos = names.map((n) => preferredName(n, ''));
-    whos.forEach((w, i) => { if (!w.matched) unmatched.push(`${route}: ${names[i]}`); });
+    whos.forEach((w, i) => {
+      if (!w.matched) unmatched.push(`${route}: ${names[i]}`);
+      if (w.fuzzy) fuzzy.push(`${route}: ${w.fuzzy}`);
+    });
     const stc = d['delivery service type'] || '';
     const row = {
-      driver: whos.map((w) => w.name).join(' / '), matched: whos.every((w) => w.matched), cx: route,
+      driver: whos.map((w) => w.name).join(' / '), matched: whos.every((w) => w.matched),
+      fuzzy: whos.map((w) => w.fuzzy).filter(Boolean).join('; '), cx: route,
       staging: '', leave: '', packages: '',
       duration: parseDuration(d['route duration']),
       stc, routesOnly: !!sched,
@@ -393,6 +455,7 @@ function build() {
   }
   const noDriver = [...cycles.values()].flat().filter((r) => !r.driver).map((r) => r.cx);
   if (noDriver.length) msgs.push(['warn', `No driver assigned: ${noDriver.join(', ')}`]);
+  if (fuzzy.length) msgs.push(['', `${fuzzy.length} driver(s) matched by close name, not exact (shaded orange, hover to see): ${fuzzy.join('; ')}`]);
   if (unmatched.length) msgs.push(['warn', `${unmatched.length} driver(s) not found in the DRIVERS tab (shown in yellow): ${unmatched.join('; ')}`]);
 
   // order: C0, C1, ... then any other labels
@@ -464,7 +527,7 @@ function render() {
   let html = '<table class="sheet"><thead><tr>' + visibleCols().map(([h]) => `<th>${esc(h)}</th>`).join('') + '</tr></thead><tbody>';
   for (const r of rows) {
     html += (r.routesOnly ? '<tr class="routes-only" title="Only in the Routes download: not in the schedule export">' : '<tr>') +
-      `<td class="drv${r.matched ? '' : ' unmatched'}">${esc(r.driver)}</td>` +
+      `<td class="drv${r.matched ? '' : ' unmatched'}${r.fuzzy ? ' fuzzy' : ''}"${r.fuzzy ? ` title="Close-name match: ${esc(r.fuzzy)}"` : ''}>${esc(r.driver)}</td>` +
       `<td class="c${showStc ? '' : ' ' + stcClass(r.stc)}" title="${esc(r.stc)}">${r.routesOnly ? '◆ ' : ''}${esc(r.cx)}</td>` +
       `<td class="c">${esc(r.staging)}</td>` +
       `<td class="c">${esc(r.leave)}</td>` +
