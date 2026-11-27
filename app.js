@@ -7,7 +7,17 @@ const DEFAULTS = {
   offC0: 10,
   offC1: 5,
   offOther: 5,
+  // Routes whose code starts with these letters always go on this tab, e.g. "MRA=C1, XYZ=C0".
+  prefixTabs: 'MRA=C1',
 };
+function prefixTabRules() {
+  const m = new Map();
+  for (const part of String(settings.prefixTabs || '').split(/[,;\n]/)) {
+    const [p, t] = part.split('=').map((s) => (s || '').trim());
+    if (p && t) m.set(p.toUpperCase(), t);
+  }
+  return m;
+}
 const CORTEX_SERVICE_AREA = 'a3b2e2b3-eb6b-42bd-b37b-560d5c39e4d8';
 const settings = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('brs.settings') || '{}'));
 
@@ -310,10 +320,11 @@ function build() {
 
   const cycles = new Map();
   const unmatched = [];
+  const rules = prefixTabRules();
   for (const [route, e] of byRoute) {
     const r = e.first;
     const d = dl.get(route);
-    const label = cycleLabel(r['cycle']);
+    const label = rules.get(routeKey(route).pfx) || cycleLabel(r['cycle']);
     const stc = (d && d['delivery service type']) || r['service type'] || '';
     const daFull = (e.driverRow || r)['da'] || '';
     const altFull = d ? String(d['driver name'] || '').split('|')[0] : '';
@@ -352,7 +363,7 @@ function build() {
     if (byRoute.has(route)) continue;
     const key = routeKey(route);
     const counts = prefixCycle.get(key.pfx);
-    const label = counts ? [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0] : (sched ? 'Other' : 'Routes');
+    const label = rules.get(key.pfx) || (counts ? [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0] : (sched ? 'Other' : 'Routes'));
     const names = String(d['driver name'] || '').split('|').map((s) => s.trim()).filter(Boolean);
     const whos = names.map((n) => preferredName(n, ''));
     whos.forEach((w, i) => { if (!w.matched) unmatched.push(`${route}: ${names[i]}`); });
@@ -377,8 +388,8 @@ function build() {
   if (!sched) msgs.push(['warn', 'No schedule export loaded yet: Staging, Leave Lot and Packages are blank and routes are not split by cycle.']);
   if (routes && sched) {
     const missing = [...byRoute.keys()].filter((k) => !dl.has(k));
-    if (missing.length) msgs.push(['warn', `${missing.length} route(s) in the schedule are not in the Routes download: ${missing.join(', ')}`]);
-    if (routesOnly.length) msgs.push(['', `${routesOnly.length} route(s) are only in the Routes download, so they have no staging, leave lot or packages (marked ◆): ${routesOnly.join(', ')}`]);
+    if (routesOnly.length) msgs.push(['alert', `<b>⚠ ${routesOnly.length} route${routesOnly.length === 1 ? ' is' : 's are'} only in the Routes download</b> (not in the schedule export), so ${routesOnly.length === 1 ? 'it has' : 'they have'} no staging, leave lot or packages. Marked ◆ in the sheet: <span class="routes">${routesOnly.map(esc).join(', ')}</span>`]);
+    if (missing.length) msgs.push(['alert', `<b>⚠ ${missing.length} route${missing.length === 1 ? ' is' : 's are'} in the schedule export but not in the Routes download</b>, so ${missing.length === 1 ? 'it has' : 'they have'} no duration or STC: <span class="routes">${missing.map(esc).join(', ')}</span>`]);
   }
   const noDriver = [...cycles.values()].flat().filter((r) => !r.driver).map((r) => r.cx);
   if (noDriver.length) msgs.push(['warn', `No driver assigned: ${noDriver.join(', ')}`]);
@@ -405,11 +416,22 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 function render() {
   const msgsEl = $('msgs');
   msgsEl.innerHTML = '';
-  const add = (cls, text) => { const li = document.createElement('li'); li.className = cls; li.textContent = text; msgsEl.appendChild(li); };
+  const alertsEl = $('alerts');
+  alertsEl.innerHTML = '';
+  const add = (cls, text) => {
+    if (cls === 'alert') { // big highlighted banner at the top; text is pre-escaped HTML
+      const div = document.createElement('div');
+      div.className = 'alert';
+      div.innerHTML = text;
+      alertsEl.appendChild(div);
+      return;
+    }
+    const li = document.createElement('li'); li.className = cls; li.textContent = text; msgsEl.appendChild(li);
+  };
 
   const sel = $('date').value;
   if (state.schedule && state.schedule.date && sel && state.schedule.date !== sel) {
-    add('err', `The schedule export is for ${state.schedule.date}, but the selected date is ${sel}.`);
+    add('alert', `<b>⚠ Wrong date:</b> the schedule export is for ${esc(state.schedule.date)}, but the selected date is ${esc(sel)}.`);
   }
   if (!state.schedule && !state.routes) {
     $('output').classList.add('hidden');

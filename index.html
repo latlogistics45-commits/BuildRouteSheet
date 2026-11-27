@@ -19,6 +19,8 @@
 </header>
 <main>
 
+  <div id="alerts"></div>
+
   <section class="card output hidden" id="output">
     <div class="tabs" id="tabs"></div>
     <div class="toolbar">
@@ -78,6 +80,11 @@
         <label for="offC1">C1</label><input type="number" id="offC1" min="0" max="60">
         <label for="offOther">other cycles</label><input type="number" id="offOther" min="0" max="60">
         <span>minutes</span>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label for="prefixTabs">Always put routes starting with</label>
+        <input type="text" id="prefixTabs" size="24">
+        <span class="status">e.g. <code>MRA=C1</code>; separate several with commas</span>
       </div>
       <div class="row" style="margin-top:8px">
         <button class="secondary" id="saveSettings">Save settings</button>
