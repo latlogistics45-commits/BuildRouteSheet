@@ -1,0 +1,150 @@
+'use strict';
+
+// Build Route Sheet extension: background worker.
+//
+// Cortex signs its data requests per session, so the app can't call Cortex's API itself.
+// Instead this worker opens the two Cortex pages for the chosen date in background tabs,
+// clicks the same buttons a person would (Routes download icon; Dispatch > Export schedule >
+// Download), catches the .xlsx file each page builds, closes the tabs and hands the files
+// to the app. Nothing is saved to the Downloads folder.
+
+const SERVICE_AREA = 'a3b2e2b3-eb6b-42bd-b37b-560d5c39e4d8';
+const CORTEX = 'https://logistics.amazon.com/';
+
+chrome.action.onClicked.addListener(async () => {
+  const url = chrome.runtime.getURL('index.html');
+  const [existing] = await chrome.tabs.query({ url });
+  if (existing) {
+    await chrome.tabs.update(existing.id, { active: true });
+    await chrome.windows.update(existing.windowId, { focused: true });
+  } else {
+    await chrome.tabs.create({ url });
+  }
+});
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || msg.type !== 'pullCortex') return false;
+  pull(msg.date)
+    .then((files) => sendResponse({ ok: true, files }))
+    .catch((e) => sendResponse({ ok: false, error: e.message }));
+  return true; // answer asynchronously
+});
+
+function progress(date, text) {
+  chrome.runtime.sendMessage({ type: 'pullProgress', date, text }).catch(() => {});
+}
+
+async function pull(date) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('bad date ' + date);
+  progress(date, `Opening Cortex for ${date}…`);
+  let done = 0;
+  const step = async (kind) => {
+    const f = await grab(kind, date);
+    done++;
+    progress(date, done === 1 ? 'Got one file, waiting for the other…' : 'Building the sheet…');
+    return f;
+  };
+  return Promise.all([step('routes'), step('dispatch')]);
+}
+
+async function grab(kind, date) {
+  const url = kind === 'routes'
+    ? `${CORTEX}operations/execution/dv/routes?selectedDay=${date}&serviceAreaId=${SERVICE_AREA}`
+    : `${CORTEX}dispatch?serviceAreaId=${SERVICE_AREA}&date=${date}`;
+  const label = kind === 'routes' ? 'Routes download' : 'Schedule export';
+  const tab = await chrome.tabs.create({ url, active: false });
+  try {
+    await waitForLoad(tab.id, 60000);
+    const t = await chrome.tabs.get(tab.id);
+    if (!t.url || !t.url.startsWith(CORTEX) || /signin|login|\/ap\//i.test(t.url)) {
+      throw new Error('you are not logged in to Cortex. Log in at logistics.amazon.com, then click "Pull from Cortex".');
+    }
+    const [res] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      world: 'MAIN',
+      func: pageGrab,
+      args: [kind],
+    });
+    const r = res && res.result;
+    if (!r) throw new Error(`${label}: no result from the Cortex page`);
+    if (r.error) throw new Error(`${label}: ${r.error}`);
+    return r;
+  } finally {
+    chrome.tabs.remove(tab.id).catch(() => {});
+  }
+}
+
+function waitForLoad(tabId, ms) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { cleanup(); reject(new Error('Cortex took too long to load')); }, ms);
+    const listener = (id, info) => { if (id === tabId && info.status === 'complete') { cleanup(); resolve(); } };
+    const cleanup = () => { clearTimeout(timer); chrome.tabs.onUpdated.removeListener(listener); };
+    chrome.tabs.onUpdated.addListener(listener);
+    chrome.tabs.get(tabId).then((t) => { if (t.status === 'complete') { cleanup(); resolve(); } }).catch(() => {});
+  });
+}
+
+// Runs inside the Cortex page (page's own JS world). Must be self-contained.
+async function pageGrab(kind) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const until = async (fn, ms, what) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      const v = fn();
+      if (v) return v;
+      await sleep(250);
+    }
+    throw new Error('timed out waiting for ' + what);
+  };
+  const buttons = () => [...document.querySelectorAll('button')];
+  const byText = (re) => buttons().find((b) => re.test(b.textContent.trim()));
+
+  try {
+    // Catch the file the page builds (a Blob) instead of letting it save to Downloads.
+    let armed = false, captured = null, fileName = null;
+    const origCreate = URL.createObjectURL;
+    URL.createObjectURL = function (obj) {
+      const u = origCreate.apply(this, arguments);
+      if (armed && obj instanceof Blob && obj.size > 0 && !captured) captured = { blob: obj, url: u };
+      return u;
+    };
+    const ours = (a) => captured && a.href === captured.url;
+    const origClick = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {
+      if (ours(this)) { fileName = this.download; return; }
+      return origClick.apply(this, arguments);
+    };
+    const origDispatch = EventTarget.prototype.dispatchEvent;
+    EventTarget.prototype.dispatchEvent = function (ev) {
+      if (this instanceof HTMLAnchorElement && ev && ev.type === 'click' && ours(this)) { fileName = this.download; return true; }
+      return origDispatch.apply(this, arguments);
+    };
+
+    if (kind === 'routes') {
+      const btn = await until(() => document.querySelector('button[aria-describedby="download_button_tooltip"]'), 60000, 'the Routes download button');
+      await until(() => performance.getEntriesByType('resource').some((e) => e.name.includes('/route-summaries')), 60000, 'the routes to load');
+      await sleep(1500); // let the list finish rendering
+      armed = true;
+      btn.click();
+    } else {
+      const ex = await until(() => { const b = byText(/^Export schedule$/); return b && !b.disabled && b; }, 60000, 'the Export schedule button');
+      await until(() => /\b\d+\s+routes?\b|no routes|no blocks/i.test(document.body.innerText), 30000, 'the schedule to load').catch(() => {});
+      await sleep(1000);
+      const skip = byText(/^Skip for now$/); // first-visit "Welcome to Daily Dispatch" popup
+      if (skip) { skip.click(); await sleep(400); }
+      ex.click();
+      const dl = await until(() => byText(/^Download$/), 15000, 'the Download button in the Export dialog');
+      armed = true;
+      dl.click();
+    }
+
+    await until(() => captured, 30000, 'the file');
+    await sleep(300); // let the page set the file name
+    const bytes = new Uint8Array(await captured.blob.arrayBuffer());
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return { name: fileName || (kind === 'routes' ? 'Routes.xlsx' : 'Dispatch.xlsx'), b64: btoa(bin) };
+  } catch (e) {
+    return { error: e.message };
+  }
+}

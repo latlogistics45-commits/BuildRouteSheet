@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build Route Sheet</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <h1>Build Route Sheet</h1>
+  <div class="row">
+    <label for="date">Date</label>
+    <input type="date" id="date">
+    <button class="secondary" id="today">Today</button>
+    <button id="pullBtn" class="hidden">Pull from Cortex</button>
+  </div>
+  <span id="pullStatus" class="pull-status"></span>
+</header>
+<main>
+
+  <section class="card output hidden" id="output">
+    <div class="tabs" id="tabs"></div>
+    <div class="toolbar">
+      <button id="copyBtn">Copy for Google Sheets</button>
+      <button class="secondary" id="csvBtn">Download CSV</button>
+      <button class="secondary" id="printBtn">Print</button>
+      <label class="toggle"><input type="checkbox" id="showStc"> Show STC column</label>
+      <span class="status" id="copyStatus"></span>
+    </div>
+    <div class="legend">
+      <span class="stc-cdv">CDV</span><span class="stc-xl">Extra Large Van</span><span class="stc-sv">Step Van / Other large</span><span class="stc-other">Other</span>
+      <span style="background:var(--yellow)"><i>Driver not in DRIVERS list</i></span>
+      <span class="hint" id="stcHint">With STC hidden, the CX column carries the van-type color.</span>
+    </div>
+    <div class="print-title" id="printTitle"></div>
+    <div id="tableWrap" class="table-wrap"></div>
+  </section>
+
+  <section class="card">
+    <ul class="msgs" id="msgs"></ul>
+    <div class="row">
+      <span class="status" id="driversStatus">Loading drivers list…</span>
+      <button class="secondary" id="reloadDrivers">Reload drivers</button>
+    </div>
+    <div id="extNotice" class="notice hidden">
+      Automatic download needs the <b>Build Route Sheet</b> Chrome extension. Open the app by clicking the extension's
+      toolbar icon. Until then, you can load the files by hand below.
+    </div>
+    <details id="manual" style="margin-top:10px">
+      <summary>Load files by hand</summary>
+      <ol class="steps">
+        <li><a id="cortexLink" class="btn secondary" target="_blank" rel="noopener">Open Cortex routes for this date</a>
+          then click the download icon next to the filter box (gives <i>Routes_WOR1_….xlsx</i>).</li>
+        <li><a id="dispatchLink" class="btn secondary" target="_blank" rel="noopener">Open Dispatch (Edit Route Assignments) for this date</a>
+          then click <i>Export schedule</i> → <i>Download</i> (gives <i>Dispatch-….xlsx</i>).</li>
+        <li>Drop both files below, together or one at a time.</li>
+      </ol>
+      <div class="row">
+        <div class="drop" id="dropRoutes" data-kind="routes"><b>Routes download</b><span>Drop CSV/XLSX here or click</span></div>
+        <div class="drop" id="dropSchedule" data-kind="schedule"><b>Schedule export</b><span>Drop CSV/XLSX here or click</span></div>
+      </div>
+      <input type="file" id="filePicker" accept=".csv,.xlsx,.xlsm,.xls,.txt" multiple class="hidden">
+      <div class="row" style="margin-top:8px"><button class="secondary" id="clearFiles">Clear files</button></div>
+    </details>
+    <details style="margin-top:8px">
+      <summary>Settings</summary>
+      <div class="row" style="margin-top:8px">
+        <label for="sheetId">Drivers Google Sheet ID</label>
+        <input type="text" id="sheetId" size="50">
+        <label for="driversTab">Tab</label>
+        <input type="text" id="driversTab" size="10">
+      </div>
+      <div class="row" style="margin-top:8px">
+        <span>Leave Lot = start time minus</span>
+        <label for="offC0">C0</label><input type="number" id="offC0" min="0" max="60">
+        <label for="offC1">C1</label><input type="number" id="offC1" min="0" max="60">
+        <label for="offOther">other cycles</label><input type="number" id="offOther" min="0" max="60">
+        <span>minutes</span>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="secondary" id="saveSettings">Save settings</button>
+        <span class="status" id="settingsStatus"></span>
+      </div>
+    </details>
+  </section>
+
+</main>
+<script src="vendor/xlsx.full.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

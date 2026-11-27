@@ -1,0 +1,595 @@
+'use strict';
+
+// ---------- settings ----------
+const DEFAULTS = {
+  sheetId: '10qV9_MsLH6pKv1fBsdFzFe1bRJwK2NdcsVoHS-1n4dQ',
+  driversTab: 'DRIVERS',
+  offC0: 10,
+  offC1: 5,
+  offOther: 5,
+};
+const CORTEX_SERVICE_AREA = 'a3b2e2b3-eb6b-42bd-b37b-560d5c39e4d8';
+const settings = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('brs.settings') || '{}'));
+
+const $ = (id) => document.getElementById(id);
+const state = {
+  routes: null, schedule: null, drivers: null, built: null, activeTab: null,
+  showStc: localStorage.getItem('brs.showStc') === '1', // hidden by default; remembered
+};
+// Opened as the Chrome extension's page (chrome-extension://…) rather than from disk.
+const IN_EXTENSION = location.protocol === 'chrome-extension:' && !!(window.chrome && chrome.runtime && chrome.runtime.id);
+
+// ---------- date ----------
+function localISO(d = new Date()) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+function setDate(iso) {
+  $('date').value = iso;
+  $('cortexLink').href =
+    `https://logistics.amazon.com/operations/execution/dv/routes?selectedDay=${iso}&serviceAreaId=${CORTEX_SERVICE_AREA}`;
+  $('dispatchLink').href =
+    `https://logistics.amazon.com/dispatch?serviceAreaId=${CORTEX_SERVICE_AREA}&date=${iso}`;
+  render();
+}
+
+// ---------- CSV / XLSX parsing ----------
+function parseCSV(text) {
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  const rows = [];
+  let row = [], field = '', i = 0, q = false;
+  while (i < text.length) {
+    const c = text[i];
+    if (q) {
+      if (c === '"') {
+        if (text[i + 1] === '"') { field += '"'; i += 2; continue; }
+        q = false; i++; continue;
+      }
+      field += c; i++; continue;
+    }
+    if (c === '"') { q = true; i++; continue; }
+    if (c === ',') { row.push(field); field = ''; i++; continue; }
+    if (c === '\r') { i++; continue; }
+    if (c === '\n') { row.push(field); rows.push(row); row = []; field = ''; i++; continue; }
+    field += c; i++;
+  }
+  if (field !== '' || row.length) { row.push(field); rows.push(row); }
+  return rows;
+}
+
+// Returns one row-array per sheet. Cortex's schedule export ("Dispatch-YYYY-MM-DD.xlsx")
+// opens on a "Summary" sheet; the route data is on the station sheet (e.g. "WOR1").
+// SheetJS is bundled locally in vendor/ (extension pages may not load remote code).
+async function readSheets(file) {
+  if (/\.xls[xm]?$/i.test(file.name)) {
+    const XLSX = window.XLSX;
+    if (!XLSX) throw new Error('the Excel reader (vendor/xlsx.full.min.js) did not load');
+    const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: false });
+    return wb.SheetNames.map((n) => XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: false, defval: '' }));
+  }
+  return [parseCSV(await file.text())];
+}
+
+const norm = (s) => String(s == null ? '' : s).trim().toLowerCase().replace(/\s+/g, ' ');
+
+function findHeader(rows, required) {
+  for (let r = 0; r < Math.min(rows.length, 30); r++) {
+    const cells = rows[r].map(norm);
+    if (required.every((h) => cells.includes(h))) return r;
+  }
+  return -1;
+}
+
+function toObjects(rows, headerRow) {
+  const hdr = rows[headerRow].map(norm);
+  const out = [];
+  for (let r = headerRow + 1; r < rows.length; r++) {
+    const row = rows[r];
+    if (!row || row.every((c) => String(c).trim() === '')) continue;
+    const o = {};
+    hdr.forEach((h, i) => { if (h && !(h in o)) o[h] = String(row[i] == null ? '' : row[i]).trim(); });
+    out.push(o);
+  }
+  return out;
+}
+
+function classify(rows) {
+  const s = findHeader(rows, ['cycle', 'route', 'staging']);
+  if (s >= 0) {
+    let date = '';
+    for (let r = 0; r < s; r++) if (norm(rows[r][0]) === 'date') date = String(rows[r][1] || '').trim();
+    let station = '';
+    for (let r = 0; r < s; r++) if (norm(rows[r][0]) === 'station') station = String(rows[r][1] || '').trim();
+    return { kind: 'schedule', rows: toObjects(rows, s), date: normalizeDate(date), station };
+  }
+  const rt = findHeader(rows, ['route code']);
+  if (rt >= 0) return { kind: 'routes', rows: toObjects(rows, rt) };
+  return null;
+}
+
+function normalizeDate(s) {
+  s = String(s || '').trim();
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
+  if (m) {
+    const y = m[3].length === 2 ? '20' + m[3] : m[3];
+    return `${y}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`;
+  }
+  if (/^\d{5}(\.\d+)?$/.test(s)) { // spreadsheet serial date
+    const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(+s) * 86400000);
+    return d.toISOString().slice(0, 10);
+  }
+  return s;
+}
+
+// ---------- value helpers ----------
+// minutes since midnight from "8:45 AM", "08:45", "8:45:00 PM", or a day fraction like 0.364583
+function parseTimeMinutes(s) {
+  s = String(s || '').trim();
+  if (!s) return null;
+  let m = s.match(/(\d{1,2}):(\d{2})(?::\d{2})?\s*([AaPp][Mm])?/);
+  if (m) {
+    let h = +m[1];
+    const min = +m[2];
+    if (m[3]) {
+      const pm = /p/i.test(m[3]);
+      if (h === 12) h = pm ? 12 : 0; else if (pm) h += 12;
+    }
+    return h * 60 + min;
+  }
+  if (/^0?\.\d+$/.test(s)) return Math.round(parseFloat(s) * 1440);
+  return null;
+}
+function fmtHHMM(mins) {
+  if (mins == null) return '';
+  mins = ((mins % 1440) + 1440) % 1440;
+  return `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
+}
+// Route duration in minutes from "509", "8h 29m", "8:29", "8.5h"
+function parseDuration(s) {
+  s = String(s || '').trim();
+  if (!s) return '';
+  if (/^\d+(\.\d+)?$/.test(s)) return Math.round(+s);
+  let m = s.match(/(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?/i);
+  if (m && (m[1] || m[2])) return (+(m[1] || 0)) * 60 + (+(m[2] || 0));
+  m = s.match(/^(\d+):(\d{2})/);
+  if (m) return +m[1] * 60 + +m[2];
+  return s;
+}
+function padStaging(s) {
+  s = String(s || '').trim();
+  // STG.C1 -> STG.C01 (matches the sheet's LEN=6 rule, generalized)
+  return s.replace(/^(STG\.[A-Za-z]+)(\d)(?!\d)/, '$10$2');
+}
+function stcScore(s) {
+  const t = String(s || '').toLowerCase();
+  if (t.includes('16ft')) return 1;
+  if (t.includes('14ft')) return 2;
+  if (t.includes('12ft')) return 3;
+  if (t.includes('ww hub')) return 5;
+  if (t.includes('extra large van')) return 4;
+  if (t.includes('level 3')) return 6;
+  if (t.includes('level 2')) return 7;
+  if (t.includes('level 1')) return 8;
+  if (t.includes('small van')) return 9;
+  return 99;
+}
+function stcClass(s) {
+  const t = String(s || '').toLowerCase();
+  if (t.includes('custom delivery van')) return 'stc-cdv';
+  if (t.includes('extra large van')) return 'stc-xl';
+  if (t.includes('step van') || t.includes('level')) return 'stc-sv';
+  return 'stc-other';
+}
+function routeKey(r) {
+  const pfx = (String(r).match(/^[A-Za-z]+/) || [''])[0].toUpperCase();
+  const num = parseInt((String(r).match(/\d+/) || ['0'])[0], 10);
+  return { pfx, num };
+}
+function cycleLabel(c) {
+  const m = String(c).match(/^cycle\s*(\d+)$/i);
+  return m ? 'C' + m[1] : String(c).trim();
+}
+
+// ---------- drivers ----------
+const SUFFIX = /\s+(jr|sr|ii|iii|iv)\.?$/i;
+function firstLast(full) {
+  const parts = String(full || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length <= 1) return parts.join(' ');
+  return parts[0] + ' ' + parts[parts.length - 1];
+}
+function nameCandidates(full) {
+  const out = [];
+  const add = (n) => { n = norm(n); if (n && !out.includes(n)) out.push(n); };
+  add(full);
+  add(firstLast(full));                       // the sheet's rule: first + last word
+  const noSuf = String(full || '').replace(SUFFIX, '');
+  add(firstLast(noSuf));                      // "Jonathan Myers Jr" -> "Jonathan Myers"
+  return out;
+}
+
+// Reads a Google Sheet tab via the Visualization API using a <script> tag (JSONP).
+// fetch() is blocked by CORS when this page is opened straight from disk (file://),
+// but script tags are not, so this works both from disk and from a web server.
+// Inside the Chrome extension, remote scripts are not allowed, but the extension's
+// host permission lets fetch() read docs.google.com directly.
+let jsonpSeq = 0;
+async function fetchSheetRows(sheetId, tab) {
+  if (IN_EXTENSION) {
+    const res = await fetch(`https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=out:csv&headers=1&sheet=${encodeURIComponent(tab)}`);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return parseCSV(await res.text());
+  }
+  return new Promise((resolve, reject) => {
+    const cb = `__brsSheet${Date.now()}_${jsonpSeq++}`;
+    const s = document.createElement('script');
+    const done = () => { delete window[cb]; s.remove(); clearTimeout(timer); };
+    const timer = setTimeout(() => { done(); reject(new Error('timed out')); }, 15000);
+    window[cb] = (resp) => {
+      done();
+      if (!resp || resp.status === 'error') {
+        const m = resp && resp.errors && resp.errors[0];
+        return reject(new Error(m ? (m.detailed_message || m.message) : 'sheet error'));
+      }
+      const rows = resp.table.rows.map((r) => (r.c || []).map((c) => (c == null ? '' : String(c.f != null ? c.f : c.v == null ? '' : c.v))));
+      resolve([resp.table.cols.map((c) => c.label), ...rows]);
+    };
+    s.onerror = () => { done(); reject(new Error('could not reach Google Sheets')); };
+    s.src = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=responseHandler:${cb}&headers=1&sheet=${encodeURIComponent(tab)}`;
+    document.head.appendChild(s);
+  });
+}
+
+async function loadDrivers() {
+  $('driversStatus').className = 'status';
+  $('driversStatus').textContent = 'Loading drivers list…';
+  try {
+    const rows = await fetchSheetRows(settings.sheetId, settings.driversTab);
+    const map = new Map();
+    const loose = new Map(); // looseKey -> goesBy, or null when two drivers collide
+    for (const r of rows.slice(1)) {
+      const cortex = norm(r[0]);
+      const goesBy = String(r[1] || '').trim();
+      if (!cortex || !goesBy) continue;
+      if (!map.has(cortex)) map.set(cortex, goesBy);
+      const k = looseKey(r[0]);
+      if (k) loose.set(k, loose.has(k) && loose.get(k) !== goesBy ? null : goesBy);
+    }
+    if (!map.size) throw new Error('no names found');
+    state.drivers = map;
+    state.driversLoose = loose;
+    $('driversStatus').textContent = `Drivers list loaded: ${map.size} names from the ${settings.driversTab} tab.`;
+  } catch (e) {
+    state.drivers = new Map();
+    $('driversStatus').className = 'status err';
+    $('driversStatus').textContent = `Could not load drivers list (${e.message}). Names will show as in Cortex. Check the sheet's link sharing or Settings.`;
+  }
+  render();
+}
+
+// "Jamie Derek Van-Dyke" -> "jamie dyke", "Jonathan Myers Jr" -> "jonathan myers"
+function looseKey(full) {
+  const s = String(full || '').replace(/[-.']/g, ' ').replace(SUFFIX, '').trim();
+  return norm(firstLast(s.replace(SUFFIX, '')));
+}
+
+function preferredName(daFull, altFull) {
+  const tries = [...nameCandidates(daFull), ...nameCandidates(altFull)];
+  for (const n of tries) if (state.drivers && state.drivers.has(n)) return { name: state.drivers.get(n), matched: true };
+  for (const full of [daFull, altFull]) {
+    const k = looseKey(full);
+    const v = k && state.driversLoose && state.driversLoose.get(k);
+    if (v) return { name: v, matched: true };
+  }
+  return { name: firstLast(daFull || altFull), matched: false };
+}
+
+// ---------- build ----------
+function build() {
+  const msgs = [];
+  const sched = state.schedule, routes = state.routes;
+  if (!sched) return { msgs, cycles: null };
+
+  const dl = new Map();
+  if (routes) for (const r of routes.rows) {
+    const code = r['route code'];
+    if (code && !dl.has(code)) dl.set(code, r);
+  }
+
+  // One entry per route: first non-helper row for driver; first row for everything else.
+  const byRoute = new Map();
+  for (const r of sched.rows) {
+    const route = r['route'];
+    if (!route) continue;
+    let e = byRoute.get(route);
+    if (!e) { e = { first: r, driverRow: null }; byRoute.set(route, e); }
+    const helper = /helper/i.test(r['service type'] || '') || /helper/i.test(r['flags'] || '');
+    if (!e.driverRow && !helper && r['da']) e.driverRow = r;
+  }
+
+  const cycles = new Map();
+  const unmatched = [];
+  for (const [route, e] of byRoute) {
+    const r = e.first;
+    const d = dl.get(route);
+    const label = cycleLabel(r['cycle']);
+    const stc = (d && d['delivery service type']) || r['service type'] || '';
+    const daFull = (e.driverRow || r)['da'] || '';
+    const altFull = d ? String(d['driver name'] || '').split('|')[0] : '';
+    const who = daFull || altFull ? preferredName(daFull, altFull) : { name: '', matched: true };
+    if (!who.matched) unmatched.push(`${route}: ${daFull || altFull}`);
+    const off = label === 'C0' ? settings.offC0 : label === 'C1' ? settings.offC1 : settings.offOther;
+    const start = parseTimeMinutes(r['start time']);
+    const pk = r['packages'];
+    const row = {
+      driver: who.name, matched: who.matched, cx: route,
+      staging: padStaging(r['staging']),
+      leave: start == null ? '' : fmtHHMM(start - Number(off)),
+      packages: pk === '' ? '' : (isNaN(+pk) ? pk : +pk),
+      duration: d ? parseDuration(d['route duration']) : '',
+      stc,
+      _score: stcScore(stc), _key: routeKey(route),
+    };
+    if (!cycles.has(label)) cycles.set(label, []);
+    cycles.get(label).push(row);
+  }
+  for (const rows of cycles.values()) {
+    rows.sort((a, b) => a._score - b._score || a._key.pfx.localeCompare(b._key.pfx) || a._key.num - b._key.num);
+  }
+
+  if (!routes) msgs.push(['warn', 'No Routes download loaded yet: Duration and STC columns will be blank.']);
+  if (routes) {
+    const missing = [...byRoute.keys()].filter((k) => !dl.has(k));
+    if (missing.length) msgs.push(['warn', `${missing.length} route(s) in the schedule are not in the Routes download: ${missing.join(', ')}`]);
+    const extra = [...dl.keys()].filter((k) => !byRoute.has(k));
+    if (extra.length) msgs.push(['warn', `${extra.length} route(s) in the Routes download are not in the schedule: ${extra.join(', ')}`]);
+  }
+  const noDriver = [...cycles.values()].flat().filter((r) => !r.driver).map((r) => r.cx);
+  if (noDriver.length) msgs.push(['warn', `No driver assigned: ${noDriver.join(', ')}`]);
+  if (unmatched.length) msgs.push(['warn', `${unmatched.length} driver(s) not found in the DRIVERS tab (shown in yellow): ${unmatched.join('; ')}`]);
+
+  // order: C0, C1, ... then any other labels
+  const ordered = new Map([...cycles.entries()].sort((a, b) => {
+    const ca = /^C\d+$/.test(a[0]), cb = /^C\d+$/.test(b[0]);
+    if (ca && cb) return +a[0].slice(1) - +b[0].slice(1);
+    if (ca !== cb) return ca ? -1 : 1;
+    return a[0].localeCompare(b[0]);
+  }));
+  return { msgs, cycles: ordered };
+}
+
+// ---------- render ----------
+const COLS = [
+  ['Driver', 'driver'], ['CX', 'cx'], ['Staging', 'staging'], ['Leave Lot', 'leave'],
+  ['Packages', 'packages'], ['Duration', 'duration'], ['STC', 'stc'],
+];
+const visibleCols = () => (state.showStc ? COLS : COLS.filter(([, k]) => k !== 'stc'));
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+function render() {
+  const msgsEl = $('msgs');
+  msgsEl.innerHTML = '';
+  const add = (cls, text) => { const li = document.createElement('li'); li.className = cls; li.textContent = text; msgsEl.appendChild(li); };
+
+  const sel = $('date').value;
+  if (state.schedule && state.schedule.date && sel && state.schedule.date !== sel) {
+    add('err', `The schedule export is for ${state.schedule.date}, but the selected date is ${sel}.`);
+  }
+  if (!state.schedule) {
+    $('output').classList.add('hidden');
+    if (state.routes) add('', 'Routes download loaded. Now drop the schedule export.');
+    return;
+  }
+  const { msgs, cycles } = build();
+  msgs.forEach(([c, t]) => add(c, t));
+  state.built = cycles;
+  if (!cycles || !cycles.size) {
+    add('err', 'No routes with a route code were found in the schedule export.');
+    $('output').classList.add('hidden');
+    return;
+  }
+  $('output').classList.remove('hidden');
+  if (!cycles.has(state.activeTab)) state.activeTab = cycles.keys().next().value;
+
+  const tabs = $('tabs');
+  tabs.innerHTML = '';
+  for (const [label, rows] of cycles) {
+    const t = document.createElement('div');
+    t.className = 'tab' + (label === state.activeTab ? ' active' : '');
+    t.textContent = `${label} (${rows.length})`;
+    t.onclick = () => { state.activeTab = label; render(); };
+    tabs.appendChild(t);
+  }
+
+  const rows = cycles.get(state.activeTab);
+  const showStc = state.showStc;
+  $('stcHint').classList.toggle('hidden', showStc);
+  let html = '<table class="sheet"><thead><tr>' + visibleCols().map(([h]) => `<th>${esc(h)}</th>`).join('') + '</tr></thead><tbody>';
+  for (const r of rows) {
+    html += '<tr>' +
+      `<td class="drv${r.matched ? '' : ' unmatched'}">${esc(r.driver)}</td>` +
+      `<td class="c${showStc ? '' : ' ' + stcClass(r.stc)}" title="${esc(r.stc)}">${esc(r.cx)}</td>` +
+      `<td class="c">${esc(r.staging)}</td>` +
+      `<td class="c">${esc(r.leave)}</td>` +
+      `<td class="n">${esc(r.packages)}</td>` +
+      `<td class="n">${esc(r.duration)}</td>` +
+      (showStc ? `<td class="stc ${stcClass(r.stc)}">${esc(r.stc)}</td>` : '') +
+      '</tr>';
+  }
+  html += '</tbody></table>';
+  $('tableWrap').innerHTML = html;
+  $('printTitle').textContent = `${state.activeTab} — ${sel}${state.schedule.station ? ' — ' + state.schedule.station : ''}`;
+}
+
+function activeRows() {
+  return state.built ? state.built.get(state.activeTab) || [] : [];
+}
+function toDelimited(sep, quote) {
+  const q = (v) => {
+    v = String(v);
+    return quote && /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v.replace(/[\t\n]/g, ' ');
+  };
+  const cols = visibleCols();
+  const lines = [cols.map(([h]) => q(h)).join(sep)];
+  for (const r of activeRows()) lines.push(cols.map(([, k]) => q(r[k])).join(sep));
+  return lines.join('\n');
+}
+
+// ---------- file handling ----------
+async function handleFiles(files, hint) {
+  for (const f of files) {
+    try {
+      let c = null;
+      for (const rows of await readSheets(f)) { c = classify(rows); if (c) break; }
+      if (!c) { flash(`"${f.name}" doesn't look like a Cortex routes download or schedule export.`); continue; }
+      c.fileName = f.name;
+      state[c.kind] = c;
+      const box = c.kind === 'routes' ? $('dropRoutes') : $('dropSchedule');
+      box.classList.add('ok');
+      const n = c.kind === 'routes' ? c.rows.filter((r) => r['route code']).length : new Set(c.rows.map((r) => r['route']).filter(Boolean)).size;
+      box.querySelector('span').textContent = `${f.name}: ${n} routes${c.date ? ' · ' + c.date : ''}`;
+      if (c.kind === 'schedule' && c.date && /^\d{4}-\d{2}-\d{2}$/.test(c.date) && $('date').value !== c.date && state.dateFromUser !== true) {
+        setDate(c.date);
+      }
+    } catch (e) {
+      flash(`Could not read "${f.name}": ${e.message}`);
+    }
+  }
+  render();
+}
+function flash(text) {
+  const li = document.createElement('li');
+  li.className = 'err';
+  li.textContent = text;
+  $('msgs').appendChild(li);
+}
+
+let pickerHint = null;
+for (const box of [$('dropRoutes'), $('dropSchedule')]) {
+  box.addEventListener('click', () => { pickerHint = box.dataset.kind; $('filePicker').click(); });
+  box.addEventListener('dragover', (e) => { e.preventDefault(); box.classList.add('over'); });
+  box.addEventListener('dragleave', () => box.classList.remove('over'));
+  box.addEventListener('drop', (e) => {
+    e.preventDefault();
+    box.classList.remove('over');
+    handleFiles([...e.dataTransfer.files], box.dataset.kind);
+  });
+}
+document.addEventListener('dragover', (e) => e.preventDefault());
+document.addEventListener('drop', (e) => { e.preventDefault(); if (e.dataTransfer.files.length) handleFiles([...e.dataTransfer.files]); });
+$('filePicker').addEventListener('change', (e) => { handleFiles([...e.target.files], pickerHint); e.target.value = ''; });
+
+function clearFiles() {
+  state.routes = state.schedule = state.built = null;
+  for (const b of [$('dropRoutes'), $('dropSchedule')]) {
+    b.classList.remove('ok');
+    b.querySelector('span').textContent = 'Drop CSV/XLSX here or click';
+  }
+  render();
+}
+$('clearFiles').onclick = clearFiles;
+
+// ---------- automatic pull from Cortex (extension only) ----------
+// The extension's background worker opens Cortex in background tabs, clicks the Routes
+// download and Dispatch "Export schedule", catches the two .xlsx files and returns them.
+function setPull(kind, text) {
+  const el = $('pullStatus');
+  el.className = 'pull-status' + (kind === 'err' ? ' err' : '');
+  el.innerHTML = (kind === 'busy' ? '<span class="spinner"></span>' : '') + esc(text);
+  $('pullBtn').disabled = kind === 'busy';
+}
+function b64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+let pullSeq = 0;
+async function pullCortex(date) {
+  if (!IN_EXTENSION || !date) return;
+  const my = ++pullSeq;
+  clearFiles();
+  setPull('busy', `Pulling ${date} from Cortex…`);
+  let resp;
+  try {
+    resp = await chrome.runtime.sendMessage({ type: 'pullCortex', date });
+  } catch (e) {
+    resp = { ok: false, error: e.message };
+  }
+  if (my !== pullSeq) return; // a newer date was picked meanwhile
+  if (!resp || !resp.ok) {
+    setPull('err', `Couldn't pull ${date}: ${(resp && resp.error) || 'no answer from the extension'}`);
+    return;
+  }
+  await handleFiles(resp.files.map((f) => new File([b64ToBytes(f.b64)], f.name)));
+  const t = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  setPull('', `Pulled ${date} from Cortex at ${t}.`);
+}
+if (IN_EXTENSION) {
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (msg && msg.type === 'pullProgress' && msg.date === $('date').value && $('pullBtn').disabled) {
+      setPull('busy', msg.text);
+    }
+  });
+}
+
+// ---------- toolbar ----------
+$('copyBtn').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(toDelimited('\t', false));
+    $('copyStatus').textContent = `Copied ${activeRows().length} rows. Click cell A1 of the ${state.activeTab} tab in Sheets and paste.`;
+  } catch (e) {
+    $('copyStatus').textContent = 'Copy failed: ' + e.message;
+  }
+};
+$('csvBtn').onclick = () => {
+  const blob = new Blob([toDelimited(',', true)], { type: 'text/csv' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${state.activeTab}_${$('date').value || 'routes'}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+$('printBtn').onclick = () => window.print();
+
+// ---------- settings UI ----------
+for (const k of Object.keys(DEFAULTS)) $(k).value = settings[k];
+$('saveSettings').onclick = () => {
+  for (const k of Object.keys(DEFAULTS)) {
+    const v = $(k).value.trim();
+    settings[k] = typeof DEFAULTS[k] === 'number' ? (v === '' ? DEFAULTS[k] : Number(v)) : (v || DEFAULTS[k]);
+  }
+  localStorage.setItem('brs.settings', JSON.stringify(settings));
+  $('settingsStatus').textContent = 'Saved.';
+  loadDrivers();
+};
+$('reloadDrivers').onclick = loadDrivers;
+function chooseDate(iso) {
+  state.dateFromUser = true;
+  setDate(iso);
+  pullCortex(iso);
+}
+$('date').addEventListener('change', () => { if ($('date').value) chooseDate($('date').value); });
+$('today').onclick = () => chooseDate(localISO());
+$('pullBtn').onclick = () => pullCortex($('date').value);
+
+$('showStc').checked = state.showStc;
+$('showStc').addEventListener('change', () => {
+  state.showStc = $('showStc').checked;
+  localStorage.setItem('brs.showStc', state.showStc ? '1' : '0');
+  render();
+});
+
+// expose for testing
+window.BRS = { state, handleFiles, parseCSV, classify, build, render, setDate };
+
+setDate(localISO());
+loadDrivers();
+if (IN_EXTENSION) {
+  $('pullBtn').classList.remove('hidden');
+  pullCortex($('date').value);
+} else {
+  $('extNotice').classList.remove('hidden');
+  $('manual').open = true;
+}
