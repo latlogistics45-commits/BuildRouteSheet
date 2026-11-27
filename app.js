@@ -289,7 +289,7 @@ function preferredName(daFull, altFull) {
 function build() {
   const msgs = [];
   const sched = state.schedule, routes = state.routes;
-  if (!sched) return { msgs, cycles: null };
+  if (!sched && !routes) return { msgs, cycles: null };
 
   const dl = new Map();
   if (routes) for (const r of routes.rows) {
@@ -299,7 +299,7 @@ function build() {
 
   // One entry per route: first non-helper row for driver; first row for everything else.
   const byRoute = new Map();
-  for (const r of sched.rows) {
+  for (const r of sched ? sched.rows : []) {
     const route = r['route'];
     if (!route) continue;
     let e = byRoute.get(route);
@@ -334,16 +334,51 @@ function build() {
     if (!cycles.has(label)) cycles.set(label, []);
     cycles.get(label).push(row);
   }
+
+  // The Routes download is the master list: add every route it has that the schedule
+  // export doesn't. Staging, Leave Lot and Packages only exist in the schedule, so they
+  // stay blank. The tab is the cycle most used by scheduled routes with the same prefix
+  // (e.g. XL* -> AMXL 1), else "Other".
+  const prefixCycle = new Map();
+  for (const [label, rows] of cycles) {
+    for (const r of rows) {
+      const counts = prefixCycle.get(r._key.pfx) || new Map();
+      counts.set(label, (counts.get(label) || 0) + 1);
+      prefixCycle.set(r._key.pfx, counts);
+    }
+  }
+  const routesOnly = [];
+  for (const [route, d] of dl) {
+    if (byRoute.has(route)) continue;
+    const key = routeKey(route);
+    const counts = prefixCycle.get(key.pfx);
+    const label = counts ? [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0] : (sched ? 'Other' : 'Routes');
+    const names = String(d['driver name'] || '').split('|').map((s) => s.trim()).filter(Boolean);
+    const whos = names.map((n) => preferredName(n, ''));
+    whos.forEach((w, i) => { if (!w.matched) unmatched.push(`${route}: ${names[i]}`); });
+    const stc = d['delivery service type'] || '';
+    const row = {
+      driver: whos.map((w) => w.name).join(' / '), matched: whos.every((w) => w.matched), cx: route,
+      staging: '', leave: '', packages: '',
+      duration: parseDuration(d['route duration']),
+      stc, routesOnly: !!sched,
+      _score: stcScore(stc), _key: key,
+    };
+    routesOnly.push(route);
+    if (!cycles.has(label)) cycles.set(label, []);
+    cycles.get(label).push(row);
+  }
+
   for (const rows of cycles.values()) {
     rows.sort((a, b) => a._score - b._score || a._key.pfx.localeCompare(b._key.pfx) || a._key.num - b._key.num);
   }
 
   if (!routes) msgs.push(['warn', 'No Routes download loaded yet: Duration and STC columns will be blank.']);
-  if (routes) {
+  if (!sched) msgs.push(['warn', 'No schedule export loaded yet: Staging, Leave Lot and Packages are blank and routes are not split by cycle.']);
+  if (routes && sched) {
     const missing = [...byRoute.keys()].filter((k) => !dl.has(k));
     if (missing.length) msgs.push(['warn', `${missing.length} route(s) in the schedule are not in the Routes download: ${missing.join(', ')}`]);
-    const extra = [...dl.keys()].filter((k) => !byRoute.has(k));
-    if (extra.length) msgs.push(['warn', `${extra.length} route(s) in the Routes download are not in the schedule: ${extra.join(', ')}`]);
+    if (routesOnly.length) msgs.push(['', `${routesOnly.length} route(s) are only in the Routes download, so they have no staging, leave lot or packages (marked ◆): ${routesOnly.join(', ')}`]);
   }
   const noDriver = [...cycles.values()].flat().filter((r) => !r.driver).map((r) => r.cx);
   if (noDriver.length) msgs.push(['warn', `No driver assigned: ${noDriver.join(', ')}`]);
@@ -376,16 +411,15 @@ function render() {
   if (state.schedule && state.schedule.date && sel && state.schedule.date !== sel) {
     add('err', `The schedule export is for ${state.schedule.date}, but the selected date is ${sel}.`);
   }
-  if (!state.schedule) {
+  if (!state.schedule && !state.routes) {
     $('output').classList.add('hidden');
-    if (state.routes) add('', 'Routes download loaded. Now drop the schedule export.');
     return;
   }
   const { msgs, cycles } = build();
   msgs.forEach(([c, t]) => add(c, t));
   state.built = cycles;
   if (!cycles || !cycles.size) {
-    add('err', 'No routes with a route code were found in the schedule export.');
+    add('err', 'No routes were found in the loaded file(s).');
     $('output').classList.add('hidden');
     return;
   }
@@ -407,9 +441,9 @@ function render() {
   $('stcHint').classList.toggle('hidden', showStc);
   let html = '<table class="sheet"><thead><tr>' + visibleCols().map(([h]) => `<th>${esc(h)}</th>`).join('') + '</tr></thead><tbody>';
   for (const r of rows) {
-    html += '<tr>' +
+    html += (r.routesOnly ? '<tr class="routes-only" title="Only in the Routes download: not in the schedule export">' : '<tr>') +
       `<td class="drv${r.matched ? '' : ' unmatched'}">${esc(r.driver)}</td>` +
-      `<td class="c${showStc ? '' : ' ' + stcClass(r.stc)}" title="${esc(r.stc)}">${esc(r.cx)}</td>` +
+      `<td class="c${showStc ? '' : ' ' + stcClass(r.stc)}" title="${esc(r.stc)}">${r.routesOnly ? '◆ ' : ''}${esc(r.cx)}</td>` +
       `<td class="c">${esc(r.staging)}</td>` +
       `<td class="c">${esc(r.leave)}</td>` +
       `<td class="n">${esc(r.packages)}</td>` +
@@ -419,7 +453,7 @@ function render() {
   }
   html += '</tbody></table>';
   $('tableWrap').innerHTML = html;
-  $('printTitle').textContent = `${state.activeTab} — ${sel}${state.schedule.station ? ' — ' + state.schedule.station : ''}`;
+  $('printTitle').textContent = `${state.activeTab} — ${sel}${state.schedule && state.schedule.station ? ' — ' + state.schedule.station : ''}`;
 }
 
 function activeRows() {
