@@ -2,46 +2,50 @@
 
 // Build Route Sheet extension: background worker.
 //
-// Cortex signs its data requests per session, so the app can't call Cortex's API itself.
-// Instead this worker opens the two Cortex pages for the chosen date in background tabs,
-// clicks the same buttons a person would (Routes download icon; Dispatch > Export schedule >
-// Download), catches the .xlsx file each page builds, closes the tabs and hands the files
-// to the app. Nothing is saved to the Downloads folder.
+// The app itself is a web page hosted from the GitHub repo (APP_URL), so app changes go
+// live for everyone on refresh. This extension only does the part a web page can't:
+// Cortex signs its data requests per session, so the worker opens the two Cortex pages for
+// the chosen date in background tabs, clicks the same buttons a person would (Routes
+// download icon; Dispatch > Export schedule > Download), catches the .xlsx file each page
+// builds plus the route locations, closes the tabs and hands everything to the app page
+// through app-bridge.js. Nothing is saved to the Downloads folder.
 
+const APP_URL = 'https://latlogistics45-commits.github.io/BuildRouteSheet/';
 const SERVICE_AREA = 'a3b2e2b3-eb6b-42bd-b37b-560d5c39e4d8';
 const CORTEX = 'https://logistics.amazon.com/';
 
 chrome.action.onClicked.addListener(async () => {
-  const url = chrome.runtime.getURL('index.html');
-  const [existing] = await chrome.tabs.query({ url });
+  const [existing] = await chrome.tabs.query({ url: APP_URL + '*' });
   if (existing) {
     await chrome.tabs.update(existing.id, { active: true });
     await chrome.windows.update(existing.windowId, { focused: true });
   } else {
-    await chrome.tabs.create({ url });
+    await chrome.tabs.create({ url: APP_URL });
   }
 });
 
-chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (!msg || msg.type !== 'pullCortex') return false;
-  pull(msg.date)
-    .then((files) => sendResponse({ ok: true, files }))
-    .catch((e) => sendResponse({ ok: false, error: e.message }));
-  return true; // answer asynchronously
+// app-bridge.js opens a port per pull: {date} in; {type:'progress', text} and
+// {type:'result', ok, files | error} out.
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'pullCortex') return;
+  let open = true;
+  port.onDisconnect.addListener(() => { open = false; });
+  const send = (msg) => { if (open) port.postMessage(msg); };
+  port.onMessage.addListener((msg) => {
+    pull(msg && msg.date, (text) => send({ type: 'progress', text }))
+      .then((files) => send({ type: 'result', ok: true, files }))
+      .catch((e) => send({ type: 'result', ok: false, error: e.message }));
+  });
 });
 
-function progress(date, text) {
-  chrome.runtime.sendMessage({ type: 'pullProgress', date, text }).catch(() => {});
-}
-
-async function pull(date) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('bad date ' + date);
-  progress(date, `Opening Cortex for ${date}…`);
+async function pull(date, progress) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date))) throw new Error('bad date ' + date);
+  progress(`Opening Cortex for ${date}…`);
   let done = 0;
   const step = async (kind) => {
     const f = await grab(kind, date);
     done++;
-    progress(date, done === 1 ? 'Got one file, waiting for the other…' : 'Building the sheet…');
+    progress(done === 1 ? 'Got one file, waiting for the other…' : 'Building the sheet…');
     return f;
   };
   return Promise.all([step('routes'), step('dispatch')]);

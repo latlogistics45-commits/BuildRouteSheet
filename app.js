@@ -29,7 +29,13 @@ function prefixTabRules() {
   return m;
 }
 const CORTEX_SERVICE_AREA = 'a3b2e2b3-eb6b-42bd-b37b-560d5c39e4d8';
-const settings = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('brs.settings') || '{}'));
+// Standard values come from DEFAULTS (shared by everyone through the hosted app); only
+// values changed on this computer are kept in localStorage.
+const settings = Object.assign({}, DEFAULTS);
+try {
+  const saved = JSON.parse(localStorage.getItem('brs.settings') || '{}');
+  for (const k of Object.keys(DEFAULTS)) if (k in saved) settings[k] = saved[k];
+} catch (e) { /* ignore a corrupt saved value */ }
 
 const $ = (id) => document.getElementById(id);
 const state = {
@@ -37,8 +43,9 @@ const state = {
   centroids: null, // Map routeCode -> {lat, lon}; only available via the extension's pull
   showStc: localStorage.getItem('brs.showStc') === '1', // hidden by default; remembered
 };
-// Opened as the Chrome extension's page (chrome-extension://…) rather than from disk.
-const IN_EXTENSION = location.protocol === 'chrome-extension:' && !!(window.chrome && chrome.runtime && chrome.runtime.id);
+// The Build Route Sheet extension's bridge (extension/app-bridge.js) marks the page at
+// document_start, before this script runs, when the extension is installed.
+const HAS_EXTENSION = () => !!document.documentElement.dataset.brsExtension;
 
 // ---------- date ----------
 function localISO(d = new Date()) {
@@ -233,11 +240,11 @@ function nameCandidates(full) {
 // Reads a Google Sheet tab via the Visualization API using a <script> tag (JSONP).
 // fetch() is blocked by CORS when this page is opened straight from disk (file://),
 // but script tags are not, so this works both from disk and from a web server.
-// Inside the Chrome extension, remote scripts are not allowed, but the extension's
-// host permission lets fetch() read docs.google.com directly.
+// From a web address (the hosted app), Google answers fetch() normally; opened straight
+// from disk (file://) it refuses, so there we fall back to JSONP below.
 let jsonpSeq = 0;
 async function fetchSheetRows(sheetId, tab) {
-  if (IN_EXTENSION) {
+  if (/^https?:$/.test(location.protocol)) {
     const res = await fetch(`https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=out:csv&headers=1&sheet=${encodeURIComponent(tab)}`);
     if (!res.ok) throw new Error('HTTP ' + res.status);
     return parseCSV(await res.text());
@@ -645,9 +652,24 @@ function clearFiles() {
 }
 $('clearFiles').onclick = clearFiles;
 
-// ---------- automatic pull from Cortex (extension only) ----------
-// The extension's background worker opens Cortex in background tabs, clicks the Routes
-// download and Dispatch "Export schedule", catches the two .xlsx files and returns them.
+// ---------- automatic pull from Cortex (needs the extension) ----------
+// The extension opens Cortex in background tabs, clicks the Routes download and Dispatch
+// "Export schedule", catches the two .xlsx files (and route locations) and sends them back
+// through its bridge script with window.postMessage.
+let bridgeSeq = 0;
+function askExtension(date, onProgress) {
+  return new Promise((resolve) => {
+    const id = `pull${Date.now()}_${bridgeSeq++}`;
+    const onMsg = (ev) => {
+      const m = ev.data;
+      if (ev.source !== window || !m || m.source !== 'brs-ext' || m.id !== id) return;
+      if (m.type === 'progress') onProgress(m.text);
+      if (m.type === 'result') { window.removeEventListener('message', onMsg); resolve(m); }
+    };
+    window.addEventListener('message', onMsg);
+    window.postMessage({ source: 'brs-app', type: 'pullCortex', id, date }, location.origin);
+  });
+}
 function setPull(kind, text) {
   const el = $('pullStatus');
   el.className = 'pull-status' + (kind === 'err' ? ' err' : '');
@@ -662,16 +684,11 @@ function b64ToBytes(b64) {
 }
 let pullSeq = 0;
 async function pullCortex(date) {
-  if (!IN_EXTENSION || !date) return;
+  if (!HAS_EXTENSION() || !date) return;
   const my = ++pullSeq;
   clearFiles();
   setPull('busy', `Pulling ${date} from Cortex…`);
-  let resp;
-  try {
-    resp = await chrome.runtime.sendMessage({ type: 'pullCortex', date });
-  } catch (e) {
-    resp = { ok: false, error: e.message };
-  }
+  const resp = await askExtension(date, (text) => { if (my === pullSeq) setPull('busy', text); });
   if (my !== pullSeq) return; // a newer date was picked meanwhile
   if (!resp || !resp.ok) {
     setPull('err', `Couldn't pull ${date}: ${(resp && resp.error) || 'no answer from the extension'}`);
@@ -682,13 +699,6 @@ async function pullCortex(date) {
   await handleFiles(resp.files.map((f) => new File([b64ToBytes(f.b64)], f.name)));
   const t = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   setPull('', `Pulled ${date} from Cortex at ${t}.`);
-}
-if (IN_EXTENSION) {
-  chrome.runtime.onMessage.addListener((msg) => {
-    if (msg && msg.type === 'pullProgress' && msg.date === $('date').value && $('pullBtn').disabled) {
-      setPull('busy', msg.text);
-    }
-  });
 }
 
 // ---------- toolbar ----------
@@ -711,14 +721,41 @@ $('csvBtn').onclick = () => {
 $('printBtn').onclick = () => window.print();
 
 // ---------- settings UI ----------
-for (const k of Object.keys(DEFAULTS)) $(k).value = settings[k];
+// The standard rules are DEFAULTS in this file, so a change pushed to the repo reaches
+// everyone. Only values someone changed on this computer are stored, and they're flagged.
+function showSettings() {
+  const changed = [];
+  for (const k of Object.keys(DEFAULTS)) {
+    $(k).value = settings[k];
+    const differs = String(settings[k]) !== String(DEFAULTS[k]);
+    $(k).classList.toggle('changed', differs);
+    $(k).title = differs ? `Standard value: ${DEFAULTS[k]}` : '';
+    if (differs) changed.push(k);
+  }
+  $('settingsStatus').textContent = changed.length
+    ? `${changed.length} setting(s) changed on this computer only (highlighted).`
+    : 'Using the standard settings.';
+  $('resetSettings').disabled = !changed.length;
+}
+function saveSettings() {
+  const overrides = {};
+  for (const k of Object.keys(DEFAULTS)) if (String(settings[k]) !== String(DEFAULTS[k])) overrides[k] = settings[k];
+  localStorage.setItem('brs.settings', JSON.stringify(overrides));
+}
+showSettings();
 $('saveSettings').onclick = () => {
   for (const k of Object.keys(DEFAULTS)) {
     const v = $(k).value.trim();
     settings[k] = typeof DEFAULTS[k] === 'number' ? (v === '' ? DEFAULTS[k] : Number(v)) : (v || DEFAULTS[k]);
   }
-  localStorage.setItem('brs.settings', JSON.stringify(settings));
-  $('settingsStatus').textContent = 'Saved.';
+  saveSettings();
+  showSettings();
+  loadDrivers();
+};
+$('resetSettings').onclick = () => {
+  Object.assign(settings, DEFAULTS);
+  localStorage.removeItem('brs.settings');
+  showSettings();
   loadDrivers();
 };
 $('reloadDrivers').onclick = loadDrivers;
@@ -743,7 +780,7 @@ window.BRS = { state, handleFiles, parseCSV, classify, build, render, setDate };
 
 setDate(localISO());
 loadDrivers();
-if (IN_EXTENSION) {
+if (HAS_EXTENSION()) {
   $('pullBtn').classList.remove('hidden');
   pullCortex($('date').value);
 } else {

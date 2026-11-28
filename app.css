@@ -76,3 +76,4 @@ table.sheet td.drv.fuzzy { background: #f9d7b5; }
 .alert.kf-banner b { color: #0b2e52; }
 table.sheet td.kf { text-align: center; min-width: 52px; }
 table.sheet td.kf.yes { background: #2b6cb0; color: #fff; font-weight: 700; }
+input.changed { background: #fff2cc; border-color: #e0a800; }

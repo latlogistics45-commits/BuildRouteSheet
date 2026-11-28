@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Build Route Sheet",
-  "version": "1.1.0",
-  "description": "Pulls the Cortex Routes download and Dispatch schedule export for a date and builds the C0/C1 route sheet.",
+  "version": "2.0.0",
+  "description": "Pulls the Cortex Routes download and Dispatch schedule export for a date into the Build Route Sheet app.",
   "action": {
     "default_title": "Open Build Route Sheet"
   },
@@ -15,11 +15,15 @@
       "js": ["cortex-hook.js"],
       "run_at": "document_start",
       "world": "MAIN"
+    },
+    {
+      "matches": ["https://latlogistics45-commits.github.io/BuildRouteSheet/*"],
+      "js": ["app-bridge.js"],
+      "run_at": "document_start"
     }
   ],
   "permissions": ["scripting", "tabs"],
   "host_permissions": [
-    "https://logistics.amazon.com/*",
-    "https://docs.google.com/*"
+    "https://logistics.amazon.com/*"
   ]
 }
