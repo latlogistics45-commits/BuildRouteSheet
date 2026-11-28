@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build Route Sheet: Privacy Policy</title>
+<style>
+  body { font: 15px/1.55 Roboto, "Segoe UI", Arial, sans-serif; color: #1f2328; max-width: 760px; margin: 40px auto; padding: 0 20px; }
+  h1 { font-size: 24px; } h2 { font-size: 17px; margin-top: 28px; }
+</style>
+</head>
+<body>
+<h1>Build Route Sheet: Privacy Policy</h1>
+<p>Last updated: November 27, 2026</p>
+
+<p>The Build Route Sheet Chrome extension helps a delivery service partner build its daily route
+sheet. It works together with the Build Route Sheet web app at
+<a href="https://latlogistics45-commits.github.io/BuildRouteSheet/">latlogistics45-commits.github.io/BuildRouteSheet</a>.</p>
+
+<h2>What the extension accesses</h2>
+<ul>
+  <li><b>Amazon Logistics (Cortex) pages, logistics.amazon.com.</b> When you pick a date in the app, the extension
+    opens the Cortex Routes page and the Dispatch page for that date in background tabs, under your own logged-in
+    Cortex session. It clicks the same export buttons you would (the Routes download and Export schedule) and reads
+    the route list each page loads, including each route's center location, so it can mark routes near
+    Klamath Falls. It then closes those tabs.</li>
+  <li><b>The Build Route Sheet app page.</b> The extension passes the two exported files and the route locations
+    to the app page open in your browser.</li>
+</ul>
+
+<h2>What happens to the data</h2>
+<ul>
+  <li>The exported files and route locations are handed only to the app page in your own browser, which builds the
+    sheet on your computer.</li>
+  <li>The extension does <b>not</b> send any data to the developer or to any other server, does not save files to
+    your Downloads folder, and keeps nothing after the tabs close.</li>
+  <li>The extension does not collect, sell or share personal information, and does not use it for advertising,
+    credit or any purpose other than building the route sheet.</li>
+  <li>The app reads a driver-name list from a Google Sheet chosen by the operator, to show drivers' preferred
+    names. Settings you change are stored only in your own browser.</li>
+</ul>
+
+<h2>Permissions</h2>
+<ul>
+  <li><b>Access to logistics.amazon.com:</b> to open the Cortex pages and click their export buttons.</li>
+  <li><b>scripting:</b> to run the export step inside the Cortex pages it opened.</li>
+  <li><b>tabs:</b> to open and close the background Cortex tabs, check that you are logged in, and bring an
+    already-open app tab to the front when you click the toolbar icon.</li>
+</ul>
+
+<h2>Contact</h2>
+<p>Questions: open an issue at
+<a href="https://github.com/latlogistics45-commits/BuildRouteSheet/issues">github.com/latlogistics45-commits/BuildRouteSheet/issues</a>.</p>
+</body>
+</html>
