@@ -28,6 +28,11 @@ button:disabled { opacity: .5; cursor: default; }
 .msgs { margin: 0; padding-left: 18px; font-size: 13px; }
 .msgs li.warn { color: #8a5a00; }
 .msgs li.err { color: #b3261e; }
+.totals { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; margin-bottom: 12px; font-size: 15px; }
+.totals .grand { font-size: 22px; font-weight: 700; color: var(--navy); }
+.totals .type b { color: var(--navy); }
+.totals .pending { color: #8a5a00; font-weight: 600; }
+.totals .check { background: #fde2e1; color: #9b1c1c; border: 2px solid #d93025; border-radius: 6px; padding: 2px 10px; font-weight: 700; }
 .tabs { display: flex; gap: 4px; border-bottom: 2px solid var(--navy); margin-bottom: 0; }
 .tab { padding: 6px 16px; border: 1px solid var(--border); border-bottom: none; border-radius: 6px 6px 0 0; background: #eceff3; cursor: pointer; font-weight: 600; }
 .tab.active { background: var(--navy); color: #fff; border-color: var(--navy); }
@@ -49,7 +54,7 @@ table.sheet td.stc { border-left: 3px solid #000; min-width: 290px; }
 .hidden { display: none !important; }
 details summary { cursor: pointer; font-weight: 500; }
 @media print {
-  header, .card:not(.output), .toolbar, .tabs, .legend { display: none !important; }
+  header, .card:not(.output), .toolbar, .tabs, .totals, .legend { display: none !important; }
   main { padding: 0; }
   .card.output { border: none; padding: 0; }
   table.sheet { font-size: 12px; }

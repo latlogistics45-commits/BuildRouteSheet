@@ -375,17 +375,46 @@ function build() {
   const sched = state.schedule, routes = state.routes;
   if (!sched && !routes) return { msgs, cycles: null };
 
+  // Early in the morning a cycle (usually Cycle 1) can be listed before Cortex has given
+  // its routes numbers. Those rows have no route code yet: count them per cycle so the
+  // sheet says they're coming instead of silently leaving them out.
+  // Rows marked "DSP initiated" (in any column) aren't waiting on Cortex: they're
+  // counted on their own as one total.
+  const DSP_INIT = /dsp[\s_-]*initiated/i;
+  const isDspInit = (r) => Object.values(r).some((v) => DSP_INIT.test(v));
+  const pending = new Map();
+  let dspInit = 0;
+  const addPending = (label) => pending.set(label, (pending.get(label) || 0) + 1);
+
   const dl = new Map();
   if (routes) for (const r of routes.rows) {
-    const code = r['route code'];
-    if (code && !dl.has(code)) dl.set(code, r);
+    let code = r['route code'];
+    if (DSP_INIT.test(code || '')) code = '';
+    if (!code) {
+      if (isDspInit(r)) dspInit++;
+      else if (r['cycle'] || r['delivery service type']) addPending(r['cycle'] ? cycleLabel(r['cycle']) : 'No cycle');
+      continue;
+    }
+    if (!dl.has(code)) dl.set(code, r);
   }
 
   // One entry per route: first non-helper row for driver; first row for everything else.
   const byRoute = new Map();
+  const schedPending = new Map();
+  let schedDsp = 0;
   for (const r of sched ? sched.rows : []) {
-    const route = r['route'];
-    if (!route) continue;
+    let route = r['route'];
+    if (DSP_INIT.test(route || '')) route = '';
+    if (!route) {
+      const helper = /helper/i.test(r['service type'] || '') || /helper/i.test(r['flags'] || '');
+      if (helper) continue;
+      if (isDspInit(r)) schedDsp++;
+      else if (r['cycle']) {
+        const label = cycleLabel(r['cycle']);
+        schedPending.set(label, (schedPending.get(label) || 0) + 1);
+      }
+      continue;
+    }
     let e = byRoute.get(route);
     if (!e) { e = { first: r, driverRow: null }; byRoute.set(route, e); }
     const helper = /helper/i.test(r['service type'] || '') || /helper/i.test(r['flags'] || '');
@@ -493,6 +522,18 @@ function build() {
     if (routesOnly.length) msgs.push(['alert', `<b>⚠ ${routesOnly.length} route${routesOnly.length === 1 ? ' is' : 's are'} only in the Routes download</b> (not in the schedule export), so ${routesOnly.length === 1 ? 'it has' : 'they have'} no staging, leave lot or packages. Marked ◆ in the sheet: <span class="routes">${routesOnly.map(esc).join(', ')}</span>`]);
     if (missing.length) msgs.push(['alert', `<b>⚠ ${missing.length} route${missing.length === 1 ? ' is' : 's are'} in the schedule export but not in the Routes download</b>, so ${missing.length === 1 ? 'it has' : 'they have'} no duration or STC: <span class="routes">${missing.map(esc).join(', ')}</span>`]);
   }
+  // Both files may list the same unnumbered slots, so don't add them together: use the
+  // schedule's counts (they carry the cycle) when it has any, else the Routes download's.
+  if (schedPending.size || schedDsp) {
+    pending.clear(); for (const [l, n] of schedPending) pending.set(l, n);
+    dspInit = schedDsp;
+  }
+  if (pending.size) {
+    const parts = [...pending].map(([label, n]) => `${label}: ${n}`).join(', ');
+    msgs.push(['warn', `Possible error or reduction, check in Cortex: rows with no route number that aren't DSP initiated (not counted in the total): ${parts}`]);
+  }
+  if (dspInit) msgs.push(['', `${dspInit} DSP initiated (no route number; not counted in the total).`]);
+
   const noDriver = [...cycles.values()].flat().filter((r) => !r.driver).map((r) => r.cx);
   if (noDriver.length) msgs.push(['warn', `No driver assigned: ${noDriver.join(', ')}`]);
   if (fuzzy.length) msgs.push(['', `${fuzzy.length} driver(s) matched by close name, not exact (shaded orange, hover to see): ${fuzzy.join('; ')}`]);
@@ -505,7 +546,27 @@ function build() {
     if (ca !== cb) return ca ? -1 : 1;
     return a[0].localeCompare(b[0]);
   }));
-  return { msgs, cycles: ordered };
+  return { msgs, cycles: ordered, pending, dspInit };
+}
+
+// Total routes, broken down by route type (CX, TX, AX, MRA, XL, ...).
+function renderTotals(cycles, pending, dspInit) {
+  const all = [...cycles.values()].flat();
+  const byType = new Map();
+  for (const r of all) {
+    const t = r._key.pfx || 'Other';
+    byType.set(t, (byType.get(t) || 0) + 1);
+  }
+  const types = [...byType].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  let html = `<span class="grand">Total routes: ${all.length}</span>` +
+    types.map(([t, n]) => `<span class="type"><b>${esc(t)}</b> ${n}</span>`).join('');
+  const waiting = [...(pending || new Map())].reduce((s, [, n]) => s + n, 0);
+  if (waiting) {
+    const detail = [...pending].map(([label, n]) => `${label} ${n}`).join(', ');
+    html += `<span class="check" title="Listed in Cortex with no route number and not DSP initiated: possibly a reduction or an error. Check these in Cortex.">⚠ +${waiting} possible error / reduction — check (${esc(detail)})</span>`;
+  }
+  if (dspInit) html += `<span class="pending" title="Marked DSP initiated in Cortex, no route number">+ ${dspInit} DSP initiated</span>`;
+  $('totals').innerHTML = html;
 }
 
 // ---------- render ----------
@@ -540,16 +601,19 @@ function render() {
     $('output').classList.add('hidden');
     return;
   }
-  const { msgs, cycles } = build();
+  const { msgs, cycles, pending, dspInit } = build();
   msgs.forEach(([c, t]) => add(c, t));
   state.built = cycles;
   if (!cycles || !cycles.size) {
-    add('err', 'No routes were found in the loaded file(s).');
+    add('err', (pending && pending.size) || dspInit
+      ? 'No route numbers have been assigned yet. Try again once Cortex has numbered the routes.'
+      : 'No routes were found in the loaded file(s).');
     $('output').classList.add('hidden');
     return;
   }
   $('output').classList.remove('hidden');
   if (!cycles.has(state.activeTab)) state.activeTab = cycles.keys().next().value;
+  renderTotals(cycles, pending, dspInit);
 
   const tabs = $('tabs');
   tabs.innerHTML = '';
