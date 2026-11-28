@@ -9,7 +9,17 @@ const DEFAULTS = {
   offOther: 5,
   // Routes whose code starts with these letters always go on this tab, e.g. "MRA=C1, XYZ=C0".
   prefixTabs: 'MRA=C1',
+  // Routes whose stop center is within this many miles of Klamath Falls get the KF flag
+  // (they need chains / winter gear).
+  kfRadius: 30,
 };
+const KLAMATH_FALLS = { lat: 42.2249, lon: -121.7817 };
+function milesBetween(a, b) {
+  const R = 3958.8, rad = (x) => (x * Math.PI) / 180;
+  const dLat = rad(b.lat - a.lat), dLon = rad(b.lon - a.lon);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
 function prefixTabRules() {
   const m = new Map();
   for (const part of String(settings.prefixTabs || '').split(/[,;\n]/)) {
@@ -24,6 +34,7 @@ const settings = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('br
 const $ = (id) => document.getElementById(id);
 const state = {
   routes: null, schedule: null, drivers: null, built: null, activeTab: null,
+  centroids: null, // Map routeCode -> {lat, lon}; only available via the extension's pull
   showStc: localStorage.getItem('brs.showStc') === '1', // hidden by default; remembered
 };
 // Opened as the Chrome extension's page (chrome-extension://…) rather than from disk.
@@ -446,6 +457,28 @@ function build() {
     rows.sort((a, b) => a._score - b._score || a._key.pfx.localeCompare(b._key.pfx) || a._key.num - b._key.num);
   }
 
+  // Klamath Falls flag: route's stop center (from Cortex) within kfRadius miles.
+  const kfByTab = [];
+  for (const [label, rows] of cycles) {
+    for (const r of rows) {
+      const c = state.centroids && state.centroids.get(r.cx);
+      r.kfMiles = c ? milesBetween(KLAMATH_FALLS, c) : null;
+      r.kf = r.kfMiles != null && r.kfMiles <= Number(settings.kfRadius) ? 'KF' : '';
+    }
+    const kfs = rows.filter((r) => r.kf).map((r) => r.cx);
+    if (kfs.length) kfByTab.push(`<b>${esc(label)}:</b> <span class="routes">${kfs.map(esc).join(', ')}</span>`);
+  }
+  if (kfByTab.length) {
+    const n = [...cycles.values()].flat().filter((r) => r.kf).length;
+    msgs.push(['kf', `<b>❄ ${n} Klamath Falls route${n === 1 ? '' : 's'}</b> (within ${esc(settings.kfRadius)} mi) — chains / winter gear required.<br>${kfByTab.join(' &nbsp;·&nbsp; ')}`]);
+  }
+  if (!state.centroids && routes) {
+    msgs.push(['warn', 'Klamath Falls check unavailable: route locations only come with an automatic pull from Cortex (the extension), not from files loaded by hand.']);
+  } else if (state.centroids) {
+    const noLoc = [...cycles.values()].flat().filter((r) => r.kfMiles == null).map((r) => r.cx);
+    if (noLoc.length) msgs.push(['warn', `No location from Cortex for: ${noLoc.join(', ')} (can't tell if they are Klamath Falls routes)`]);
+  }
+
   if (!routes) msgs.push(['warn', 'No Routes download loaded yet: Duration and STC columns will be blank.']);
   if (!sched) msgs.push(['warn', 'No schedule export loaded yet: Staging, Leave Lot and Packages are blank and routes are not split by cycle.']);
   if (routes && sched) {
@@ -471,7 +504,7 @@ function build() {
 // ---------- render ----------
 const COLS = [
   ['Driver', 'driver'], ['CX', 'cx'], ['Staging', 'staging'], ['Leave Lot', 'leave'],
-  ['Packages', 'packages'], ['Duration', 'duration'], ['STC', 'stc'],
+  ['Packages', 'packages'], ['Duration', 'duration'], ['KF', 'kf'], ['STC', 'stc'],
 ];
 const visibleCols = () => (state.showStc ? COLS : COLS.filter(([, k]) => k !== 'stc'));
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -482,9 +515,9 @@ function render() {
   const alertsEl = $('alerts');
   alertsEl.innerHTML = '';
   const add = (cls, text) => {
-    if (cls === 'alert') { // big highlighted banner at the top; text is pre-escaped HTML
+    if (cls === 'alert' || cls === 'kf') { // banners at the top; text is pre-escaped HTML
       const div = document.createElement('div');
-      div.className = 'alert';
+      div.className = cls === 'kf' ? 'alert kf-banner' : 'alert';
       div.innerHTML = text;
       alertsEl.appendChild(div);
       return;
@@ -533,6 +566,9 @@ function render() {
       `<td class="c">${esc(r.leave)}</td>` +
       `<td class="n">${esc(r.packages)}</td>` +
       `<td class="n">${esc(r.duration)}</td>` +
+      (r.kf
+        ? `<td class="kf yes" title="Stop center ${Math.round(r.kfMiles)} mi from Klamath Falls">❄ KF</td>`
+        : `<td class="kf"${r.kfMiles != null ? ` title="${Math.round(r.kfMiles)} mi from Klamath Falls"` : ''}></td>`) +
       (showStc ? `<td class="stc ${stcClass(r.stc)}">${esc(r.stc)}</td>` : '') +
       '</tr>';
   }
@@ -600,7 +636,7 @@ document.addEventListener('drop', (e) => { e.preventDefault(); if (e.dataTransfe
 $('filePicker').addEventListener('change', (e) => { handleFiles([...e.target.files], pickerHint); e.target.value = ''; });
 
 function clearFiles() {
-  state.routes = state.schedule = state.built = null;
+  state.routes = state.schedule = state.built = state.centroids = null;
   for (const b of [$('dropRoutes'), $('dropSchedule')]) {
     b.classList.remove('ok');
     b.querySelector('span').textContent = 'Drop CSV/XLSX here or click';
@@ -641,6 +677,8 @@ async function pullCortex(date) {
     setPull('err', `Couldn't pull ${date}: ${(resp && resp.error) || 'no answer from the extension'}`);
     return;
   }
+  const cents = resp.files.map((f) => f.centroids).find(Array.isArray);
+  state.centroids = cents ? new Map(cents.map((c) => [c.route, { lat: c.lat, lon: c.lon }])) : null;
   await handleFiles(resp.files.map((f) => new File([b64ToBytes(f.b64)], f.name)));
   const t = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   setPull('', `Pulled ${date} from Cortex at ${t}.`);

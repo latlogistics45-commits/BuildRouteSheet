@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Build Route Sheet",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Pulls the Cortex Routes download and Dispatch schedule export for a date and builds the C0/C1 route sheet.",
   "action": {
     "default_title": "Open Build Route Sheet"
@@ -9,6 +9,14 @@
   "background": {
     "service_worker": "background.js"
   },
+  "content_scripts": [
+    {
+      "matches": ["https://logistics.amazon.com/operations/execution/*"],
+      "js": ["cortex-hook.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ],
   "permissions": ["scripting", "tabs"],
   "host_permissions": [
     "https://logistics.amazon.com/*",

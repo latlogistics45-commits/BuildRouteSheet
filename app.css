@@ -72,3 +72,7 @@ table.sheet tr.routes-only td.c:nth-child(2) { font-style: italic; }
 .alert b { color: #3d2d00; }
 .alert .routes { font-weight: 700; letter-spacing: .5px; }
 table.sheet td.drv.fuzzy { background: #f9d7b5; }
+.alert.kf-banner { background: #e3f0ff; border-color: #2b6cb0; color: #123c66; font-size: 24px; }
+.alert.kf-banner b { color: #0b2e52; }
+table.sheet td.kf { text-align: center; min-width: 52px; }
+table.sheet td.kf.yes { background: #2b6cb0; color: #fff; font-weight: 700; }

@@ -49,7 +49,7 @@ async function pull(date) {
 
 async function grab(kind, date) {
   const url = kind === 'routes'
-    ? `${CORTEX}operations/execution/dv/routes?selectedDay=${date}&serviceAreaId=${SERVICE_AREA}`
+    ? `${CORTEX}operations/execution/dv/routes?selectedDay=${date}&serviceAreaId=${SERVICE_AREA}&brs=1`
     : `${CORTEX}dispatch?serviceAreaId=${SERVICE_AREA}&date=${date}`;
   const label = kind === 'routes' ? 'Routes download' : 'Schedule export';
   const tab = await chrome.tabs.create({ url, active: false });
@@ -63,7 +63,7 @@ async function grab(kind, date) {
       target: { tabId: tab.id },
       world: 'MAIN',
       func: pageGrab,
-      args: [kind],
+      args: [kind, date],
     });
     const r = res && res.result;
     if (!r) throw new Error(`${label}: no result from the Cortex page`);
@@ -85,7 +85,7 @@ function waitForLoad(tabId, ms) {
 }
 
 // Runs inside the Cortex page (page's own JS world). Must be self-contained.
-async function pageGrab(kind) {
+async function pageGrab(kind, date) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const until = async (fn, ms, what) => {
     const end = Date.now() + ms;
@@ -101,7 +101,7 @@ async function pageGrab(kind) {
 
   try {
     // Catch the file the page builds (a Blob) instead of letting it save to Downloads.
-    let armed = false, captured = null, fileName = null;
+    let armed = false, captured = null, fileName = null, centroids = null;
     const origCreate = URL.createObjectURL;
     URL.createObjectURL = function (obj) {
       const u = origCreate.apply(this, arguments);
@@ -123,7 +123,18 @@ async function pageGrab(kind) {
     if (kind === 'routes') {
       const btn = await until(() => document.querySelector('button[aria-describedby="download_button_tooltip"]'), 60000, 'the Routes download button');
       await until(() => performance.getEntriesByType('resource').some((e) => e.name.includes('/route-summaries')), 60000, 'the routes to load');
+      // cortex-hook.js keeps the route-summaries response; wait for the one for our date
+      const forDate = () => (window.__brsRouteSummaries || []).filter((s) => s.url.includes('localDate=' + date)).pop();
+      if (window.__brsRouteSummaries) await until(forDate, 20000, 'the route locations').catch(() => {});
       await sleep(1500); // let the list finish rendering
+      const s = forDate();
+      if (s) {
+        try {
+          centroids = (JSON.parse(s.text).rmsRouteSummaries || [])
+            .filter((r) => r.routeCode && r.centroid && r.centroid.latitude != null)
+            .map((r) => ({ route: r.routeCode, lat: r.centroid.latitude, lon: r.centroid.longitude }));
+        } catch (e) { /* leave centroids null; the app says the KF check is unavailable */ }
+      }
       armed = true;
       btn.click();
     } else {
@@ -143,7 +154,7 @@ async function pageGrab(kind) {
     const bytes = new Uint8Array(await captured.blob.arrayBuffer());
     let bin = '';
     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-    return { name: fileName || (kind === 'routes' ? 'Routes.xlsx' : 'Dispatch.xlsx'), b64: btoa(bin) };
+    return { name: fileName || (kind === 'routes' ? 'Routes.xlsx' : 'Dispatch.xlsx'), b64: btoa(bin), centroids };
   } catch (e) {
     return { error: e.message };
   }
