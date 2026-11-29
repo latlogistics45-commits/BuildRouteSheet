@@ -592,10 +592,10 @@ function renderTotals(cycles, pending, dspInit) {
     ['Cycle 1', (cycles.get('C1') || []).length],
     ['AMXL', all.filter((r) => r._key.pfx === 'XL').length],
   ];
-  let html = `<span class="grand">Total routes: ${all.length}</span>` +
-    recap.map(([t, n]) => `<span class="recap"><b>${t}</b> ${n}</span>`).join('') +
+  let html = `<span class="grand">Total routes <span class="dash">-</span> ${all.length}</span>` +
+    recap.map(([t, n]) => `<span class="recap"><b>${t}</b> <span class="dash">-</span> ${n}</span>`).join('') +
     '<span class="sep"></span>' +
-    types.map(([t, n]) => `<span class="type"><b>${esc(t)}</b> ${n}</span>`).join('');
+    types.map(([t, n]) => `<span class="type"><b>${esc(t)}</b> <span class="dash">-</span> ${n}</span>`).join('');
   const waiting = [...(pending || new Map())].reduce((s, [, n]) => s + n, 0);
   if (waiting) {
     const detail = [...pending].map(([label, n]) => `${label} ${n}`).join(', ');

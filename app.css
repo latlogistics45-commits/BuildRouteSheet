@@ -29,10 +29,11 @@ button:disabled { opacity: .5; cursor: default; }
 .msgs { margin: 0; padding-left: 18px; font-size: 13px; }
 .msgs li.warn { color: #8a5a00; }
 .msgs li.err { color: #b3261e; }
-.totals { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; margin-bottom: 12px; font-size: 15px; }
+.totals { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 18px; margin-bottom: 12px; font-size: 15px; background: #dbe6f4; border: 1px solid #b7c8e0; border-radius: 8px; padding: 10px 16px; }
+.totals .dash { color: var(--muted); font-weight: 400; }
 .totals .grand { font-size: 22px; font-weight: 700; color: var(--navy); }
 .totals .type b { color: var(--navy); }
-.totals .recap { font-size: 20px; font-weight: 600; background: #e8eef6; border-radius: 6px; padding: 2px 10px; }
+.totals .recap { font-size: 20px; font-weight: 600; background: #fff; border-radius: 6px; padding: 2px 10px; }
 .totals .recap b { color: var(--navy); }
 .totals .sep { flex-basis: 100%; height: 0; }
 .totals .pending { color: #8a5a00; font-weight: 600; }
