@@ -93,6 +93,11 @@
         <span>miles (routes whose stop center is this close get the ❄ winter flag)</span>
       </div>
       <div class="row" style="margin-top:8px">
+        <label for="farMiles">Long-distance</label>
+        <input type="number" id="farMiles" min="1" max="500">
+        <span>miles (routes whose stop center is farther than this from the station get the 🛣️ flag)</span>
+      </div>
+      <div class="row" style="margin-top:8px">
         <button class="secondary" id="saveSettings">Save on this computer</button>
         <button class="secondary" id="resetSettings">Reset to standard</button>
         <span class="status" id="settingsStatus"></span>

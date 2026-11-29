@@ -12,8 +12,12 @@ const DEFAULTS = {
   // Routes whose stop center is within this many miles of Klamath Falls get the KF flag
   // (they need chains / winter gear).
   kfRadius: 30,
+  // Routes whose stop center is farther than this from the station get the long-distance flag.
+  farMiles: 50,
 };
 const KLAMATH_FALLS = { lat: 42.2249, lon: -121.7817 };
+// WOR1 station / stop 1 pickup: 601 Federal Way, Central Point, OR (approximate, ~1 mi).
+const STATION = { lat: 42.385, lon: -122.893 };
 // Winter routes (chains / winter gear) get a ❄. A route is a winter route when its stop
 // center (from Cortex) falls in one of these areas. Returns the area's name, or ''.
 const SISKIYOU_SUMMIT = { lat: 42.066, lon: -122.600 }; // I-5 south toward Yreka
@@ -513,22 +517,30 @@ function build() {
       const c = state.centroids && state.centroids.get(r.cx);
       r.hasLoc = !!c;
       r.winterArea = winterArea(c);
-      r.kf = r.winterArea ? '❄' : '';
+      r.farMiles = c ? milesBetween(STATION, c) : null;
+      r.far = r.farMiles != null && r.farMiles > Number(settings.farMiles);
+      r.kf = [r.winterArea ? '❄' : '', r.far ? '🛣️' : ''].filter(Boolean).join(' ');
     }
-    const kfs = rows.filter((r) => r.kf).map((r) => r.cx);
+    const kfs = rows.filter((r) => r.winterArea).map((r) => r.cx);
     if (kfs.length) kfByTab.push(`<b>${esc(label)}:</b> <span class="routes">${kfs.map(esc).join(', ')}</span>`);
   }
+  const allRows = [...cycles.values()].flat();
   if (kfByTab.length) {
-    const winter = [...cycles.values()].flat().filter((r) => r.kf);
+    const winter = allRows.filter((r) => r.winterArea);
     const areas = [...new Set(winter.map((r) => r.winterArea))].map(esc).join(', ');
     const n = winter.length;
     msgs.push(['kf', `<b>❄ ${n} winter route${n === 1 ? '' : 's'}</b> (${areas}) — chains / winter gear required.<br>${kfByTab.join(' &nbsp;·&nbsp; ')}`]);
   }
+  const far = allRows.filter((r) => r.far).sort((a, b) => b.farMiles - a.farMiles);
+  if (far.length) {
+    msgs.push(['', `🛣️ ${far.length} long-distance route${far.length === 1 ? '' : 's'} (stop center more than ${settings.farMiles} mi from the station): ` +
+      far.map((r) => `${r.cx} ${Math.round(r.farMiles)} mi`).join(', ')]);
+  }
   if (!state.centroids && routes) {
-    msgs.push(['warn', 'Winter route check unavailable: route locations only come with an automatic pull from Cortex (the extension), not from files loaded by hand.']);
+    msgs.push(['warn', 'Winter and long-distance checks unavailable: route locations only come with an automatic pull from Cortex (the extension), not from files loaded by hand.']);
   } else if (state.centroids) {
-    const noLoc = [...cycles.values()].flat().filter((r) => !r.hasLoc).map((r) => r.cx);
-    if (noLoc.length) msgs.push(['warn', `No location from Cortex for: ${noLoc.join(', ')} (can't tell if they are winter routes)`]);
+    const noLoc = allRows.filter((r) => !r.hasLoc).map((r) => r.cx);
+    if (noLoc.length) msgs.push(['warn', `No location from Cortex for: ${noLoc.join(', ')} (can't tell if they are winter or long-distance routes)`]);
   }
 
   if (!routes) msgs.push(['warn', 'No Routes download loaded yet: Duration and STC columns will be blank.']);
@@ -576,8 +588,8 @@ function renderTotals(cycles, pending, dspInit) {
   const types = [...byType].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   // Recap: C0 / C1 by tab, AMXL by route code (XL...), which Cortex puts in its own cycle.
   const recap = [
-    ['C0', (cycles.get('C0') || []).length],
-    ['C1', (cycles.get('C1') || []).length],
+    ['Cycle 0', (cycles.get('C0') || []).length],
+    ['Cycle 1', (cycles.get('C1') || []).length],
     ['AMXL', all.filter((r) => r._key.pfx === 'XL').length],
   ];
   let html = `<span class="grand">Total routes: ${all.length}</span>` +
@@ -596,7 +608,7 @@ function renderTotals(cycles, pending, dspInit) {
 // ---------- render ----------
 const COLS = [
   ['Driver', 'driver'], ['CX', 'cx'], ['Staging', 'staging'], ['Leave Lot', 'leave'],
-  ['Packages', 'packages'], ['Duration', 'duration'], ['Winter', 'kf'], ['STC', 'stc'],
+  ['Packages', 'packages'], ['Duration', 'duration'], ['Special', 'kf'], ['STC', 'stc'],
 ];
 const visibleCols = () => (state.showStc ? COLS : COLS.filter(([, k]) => k !== 'stc'));
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -661,9 +673,10 @@ function render() {
       `<td class="c">${esc(r.leave)}</td>` +
       `<td class="n">${esc(r.packages)}</td>` +
       `<td class="n">${esc(r.duration)}</td>` +
-      (r.kf
-        ? `<td class="kf yes" title="Winter route: ${esc(r.winterArea)}">❄</td>`
-        : '<td class="kf"></td>') +
+      `<td class="kf${r.winterArea ? ' yes' : ''}${r.far ? ' far' : ''}"${r.farMiles != null ? ` title="${esc([
+        r.winterArea ? `Winter route: ${r.winterArea}` : '',
+        `${Math.round(r.farMiles)} mi from the station`,
+      ].filter(Boolean).join(' · '))}"` : ''}>${esc(r.kf)}</td>` +
       (showStc ? `<td class="stc ${stcClass(r.stc)}">${esc(r.stc)}</td>` : '') +
       '</tr>';
   }
