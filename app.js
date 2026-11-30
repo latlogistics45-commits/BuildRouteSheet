@@ -15,7 +15,7 @@ const DEFAULTS = {
   // Routes whose stop center is farther than this from the station get the long-distance flag.
   farMiles: 50,
   // Small vans only go on routes estimated under this many miles for the day.
-  smallVanMiles: 100,
+  smallVanMiles: 150,
   // Step vans (the biggest vehicles) not needed by step-van routes go to the routes with
   // the most packages whose stop center is within this many miles of the station...
   stepVanMiles: 15,
