@@ -17,12 +17,16 @@ const DEFAULTS = {
   // Small vans only go on routes estimated under this many miles for the day.
   smallVanMiles: 100,
   // Step vans (the biggest vehicles) not needed by step-van routes go to the routes with
-  // the most packages whose stop center is within this many miles of the station.
+  // the most packages whose stop center is within this many miles of the station...
   stepVanMiles: 15,
+  // ... or within this many miles of Grants Pass.
+  gpStepMiles: 5,
 };
 const KLAMATH_FALLS = { lat: 42.2249, lon: -121.7817 };
 // WOR1 station / stop 1 pickup: 601 Federal Way, Central Point, OR (approximate, ~1 mi).
 const STATION = { lat: 42.385, lon: -122.893 };
+// Grants Pass, OR (downtown): second area where spare step vans go to the biggest routes.
+const GRANTS_PASS = { lat: 42.439, lon: -123.328 };
 // Winter routes (chains / winter gear) get a ❄. A route is a winter route when its stop
 // center (from Cortex) falls in one of these areas. Returns the area's name, or ''.
 const SISKIYOU_SUMMIT = { lat: 42.066, lon: -122.600 }; // I-5 south toward Yreka
@@ -740,29 +744,36 @@ function assignVehicles(rows) {
   const isW = (v) => v.winter, notW = (v) => !v.winter, any = () => true;
   for (const r of open().filter((x) => x.winterArea)) { const v = pick(exact(r), isW, r); if (v) give(r, v); }
   for (const r of open().filter((x) => x.winterArea)) { const v = pick(up(r), isW, r); if (v) give(r, v, 'winter'); }
-  // Step vans hold the most, so none sit spare: step-van routes get theirs first, then any
-  // left over go to the biggest standard-van routes near the station (stop center within
-  // stepVanMiles), only when every driver on the route is SV qualified.
+  // Step vans hold the most, so none sit spare: step-van routes get theirs first. Any left
+  // over go to the biggest standard-van routes (most packages first, never winter routes):
+  //   1. near the station (stepVanMiles) or Grants Pass (gpStepMiles), all drivers SV
+  //   2. in those same areas, any driver (flagged "not qualified" below)
+  //   3. anywhere, any driver (only when no route in those areas is left)
   for (const r of open().filter((x) => x.vanClass === 'STEP')) { const v = pick(['STEP'], any, r); if (v) give(r, v); }
-  const stepNear = [];
-  if (Number(settings.stepVanMiles) > 0 && state.centroids && state.driverQuals) {
-    const svOk = (r) => r.drivers && r.drivers.length && r.matched &&
-      r.drivers.every((d) => (state.driverQuals.get(d) || new Set()).has('SV'));
+  const stepLeft = () => pool.some((v) => !v.taken && v.cls === 'STEP');
+  const stepArea = (r) => {
+    const c = state.centroids && state.centroids.get(r.cx);
+    if (!c) return '';
+    if (r.farMiles <= Number(settings.stepVanMiles)) return 'station';
+    if (milesBetween(GRANTS_PASS, c) <= Number(settings.gpStepMiles)) return 'Grants Pass';
+    return '';
+  };
+  const svOk = (r) => !!state.driverQuals && r.drivers && r.drivers.length > 0 && r.matched &&
+    r.drivers.every((d) => (state.driverQuals.get(d) || new Set()).has('SV'));
+  const tiers = [(r) => stepArea(r) && svOk(r), (r) => stepArea(r), () => true];
+  tiers.forEach((ok, tier) => {
+    if (!stepLeft()) return;
     const cand = open()
-      .filter((r) => VAN_SIZE[r.vanClass] && !r.winterArea && typeof r.packages === 'number' &&
-        r.farMiles != null && r.farMiles <= Number(settings.stepVanMiles) && svOk(r))
+      .filter((r) => VAN_SIZE[r.vanClass] && !r.winterArea && typeof r.packages === 'number' && ok(r))
       .sort((a, b) => b.packages - a.packages);
     for (const r of cand) {
       const v = pick(['STEP'], any, r);
       if (!v) break;
       give(r, v, 'step');
+      r.stepArea = stepArea(r);
+      r.stepTier = tier;
     }
-    if (pool.some((v) => !v.taken && v.cls === 'STEP')) {
-      stepNear.push(`no more routes within ${settings.stepVanMiles} mi with all drivers SV qualified`);
-    }
-  } else if (pool.some((v) => !v.taken && v.cls === 'STEP') && Number(settings.stepVanMiles) > 0) {
-    stepNear.push(!state.centroids ? 'no route locations' : 'DRIVERS qualifications not loaded');
-  }
+  });
   // Everyone else: right type, keeping W vans for last; then the next size up.
   for (const r of open()) { const v = pick(exact(r), notW, r) || pick(exact(r), any, r); if (v) give(r, v); }
   for (const r of open()) { const v = pick(up(r), notW, r) || pick(up(r), any, r); if (v) give(r, v, r.vanClass === 'SMALL' && !smallOk(r) ? 'far' : 'size'); }
@@ -814,8 +825,11 @@ function assignVehicles(rows) {
     } else {
       notes.push(`${v.id}: ${VAN_NAMES[v.cls] || v.serviceType}${v.winter ? ', winter equipped (W)' : ''} — ${v.make || ''} ${v.model || ''}`.trim());
       if (r.vanSub === 'step') {
-        stepUps.push(`${r.cx} ${v.id} (${r.packages} pkgs, ${Math.round(r.farMiles)} mi)`);
-        notes.push(`Spare step van on one of the biggest routes near the station (${r.packages} packages, stop center ${Math.round(r.farMiles)} mi away)`);
+        const where = r.stepArea === 'station' ? 'near the station' : r.stepArea ? `near ${r.stepArea}` : 'outside the step van areas';
+        stepUps.push(`${r.cx} ${v.id} (${r.packages} pkgs, ${where}${r.stepTier === 0 ? '' : ', driver not SV'})`);
+        notes.push(`Spare step van on ${r.stepTier === 2 ? 'the biggest route left' : 'one of the biggest routes'} ${where} (${r.packages} packages)` +
+          (r.stepTier === 0 ? '' : r.stepTier === 1 ? '; no nearby route left with an SV-qualified driver' : '; no route left in the step van areas'));
+        if (r.stepTier === 2) r.vanFlag = 'sub';
       } else if (r.vanSub) {
         if (r.vanSub === 'farSmall') { r.vanFlag = 'warn'; longSmall.push(`${r.cx} ${v.id} (~${r.estMiles} mi)`); }
         else (r.vanSub === 'down' ? downs : r.vanSub === 'far' ? farUps : subs).push(`${r.cx} ${v.id} (${VAN_NAMES[v.cls]} for ${VAN_NAMES[r.vanClass]}${r.vanSub === 'down' ? ', ' + (r.packages === '' ? '? pkgs' : r.packages + ' pkgs') : ''})`);
@@ -868,8 +882,8 @@ function assignVehicles(rows) {
   }
   if (noChains.length) msgs.push(['alert', `<b>❄ Winter route${noChains.length === 1 ? '' : 's'} without a W (chains) van:</b> <span class="routes">${noChains.map(esc).join(', ')}</span>`]);
   if (qual.length) msgs.push(['alert', `<b>⚠ Driver not qualified for the vehicle</b> (step van needs SV, box truck needs XL in the DRIVERS tab): <span class="routes">${qual.map(esc).join('; ')}</span>`]);
-  if (stepUps.length) msgs.push(['', `Step vans on the biggest routes within ${settings.stepVanMiles} mi of the station (SV-qualified drivers): ${stepUps.join('; ')}`]);
-  if (stepNear.length) msgs.push(['warn', `Step van left spare: ${stepNear.join('; ')}.`]);
+  if (stepUps.length) msgs.push(['', `Spare step vans on the biggest routes within ${settings.stepVanMiles} mi of the station or ${settings.gpStepMiles} mi of Grants Pass (SV-qualified drivers first): ${stepUps.join('; ')}`]);
+  if (!state.centroids && stepUps.length) msgs.push(['warn', 'Without route locations, spare step vans went to the biggest routes anywhere.']);
   if (subs.length) msgs.push(['warn', `Bigger van used (the right size ran out, or a winter route needed a W van): ${subs.join('; ')}`]);
   if (farUps.length) msgs.push(['', `Small-van routes over ~${settings.smallVanMiles} mi given a bigger van (estimated miles): ${farUps.join('; ')}`]);
   if (longSmall.length) msgs.push(['warn', `Small van on a long route (no bigger van left): ${longSmall.join('; ')}`]);
