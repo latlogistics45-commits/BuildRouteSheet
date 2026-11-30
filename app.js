@@ -499,7 +499,7 @@ function build() {
       leave: leaveLot(start, cycleLabel(r['cycle'])),
       packages: maxPackages(r['packages'], d && d['total deliveries']),
       duration: d ? parseDuration(d['route duration']) : '',
-      stc, stcAbbr: stcAbbr(stc, route),
+      stc, stcAbbr: stcAbbr(stc, route), stcColor: clsColor(routeVanClass(stc, route)),
       _score: stcScore(stc), _key: routeKey(route),
     };
     if (!cycles.has(label)) cycles.set(label, []);
@@ -550,7 +550,7 @@ function build() {
       staging: '', leave: blank ? leaveLot(start, cycleLabel(blank['cycle'])) : '',
       packages: maxPackages(blank && blank['packages'], d['total deliveries']),
       duration: parseDuration(d['route duration']),
-      stc, stcAbbr: stcAbbr(stc, route), routesOnly: !!sched,
+      stc, stcAbbr: stcAbbr(stc, route), stcColor: clsColor(routeVanClass(stc, route)), routesOnly: !!sched,
       _score: stcScore(stc), _key: key,
     };
     routesOnly.push(route);
@@ -680,7 +680,7 @@ function vehicleClass(serviceType) {
 }
 // Short service-type codes for the STC column (SP = Standard Parcel).
 const STC_ABBR = {
-  STEP: 'SPSV', XL: 'SPXL', LARGE: 'SPL', MEDIUM: 'SPM', SMALL: 'SPSM', BOX: 'BT',
+  STEP: 'SV', XL: 'SPXL', LARGE: 'SPL', MEDIUM: 'SPM', SMALL: 'SPSM', BOX: 'BT',
   CDV12: 'CDV12', CDV14: 'CDV14', CDV16: 'CDV16',
 };
 // A route's code: nursery routes keep their level (NR1-NR3), everything else its vehicle.
@@ -693,6 +693,7 @@ function clsColor(cls) {
   if (/^CDV/.test(cls)) return 'stc-cdv';
   if (cls === 'XL') return 'stc-xl';
   if (cls === 'STEP') return 'stc-sv';
+  if (cls === 'LARGE') return 'stc-large';
   return 'stc-other';
 }
 // Van numbers ending in R are rescue / sweep vans: never planned onto a route unless
@@ -906,6 +907,9 @@ function assignVehicles(rows) {
       }
     }
     if (r.rescueVan) r.vanFlag = 'warn';
+    // The STC column shows the vehicle actually on the route (e.g. SV for a spare step van
+    // on an XL route), not just what the route called for.
+    if (v && STC_ABBR[v.cls]) { r.stcAbbr = STC_ABBR[v.cls]; r.stcColor = clsColor(v.cls); }
     r.vanNote = notes.join(' · ');
     delete r.vanVehicle;
   }
@@ -1061,7 +1065,7 @@ function render() {
   let html = '<table class="sheet"><thead><tr>' + visibleCols().map(([h]) => `<th>${esc(h)}</th>`).join('') + '</tr></thead><tbody>';
   for (const r of rows) {
     html += (r.routesOnly ? '<tr class="routes-only" title="Only in the Routes download: not in the schedule export">' : '<tr>') +
-      `<td class="c stcab ${stcClass(r.stc)}" title="${esc(r.stc)}">${esc(r.stcAbbr)}</td>` +
+      `<td class="c stcab ${r.stcColor}" title="${esc('Route: ' + (r.stc || 'no service type') + (r.van ? ' · Van ' + r.van : ''))}">${esc(r.stcAbbr)}</td>` +
       `<td class="van${r.vanFlag ? ' van-' + r.vanFlag : ''}${/w$/i.test(r.van) ? ' van-w' : ''}"${r.vanNote ? ` title="${esc(r.vanNote)}"` : ''}>${esc(r.van)}</td>` +
       `<td class="drv${r.matched ? '' : ' unmatched'}${r.fuzzy ? ' fuzzy' : ''}"${r.fuzzy ? ` title="Close-name match: ${esc(r.fuzzy)}"` : ''}>${esc(r.driver)}</td>` +
       `<td class="c" title="${esc(r.stc)}">${r.routesOnly ? '◆ ' : ''}${esc(r.cx)}</td>` +
