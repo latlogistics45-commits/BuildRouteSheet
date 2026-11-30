@@ -49,7 +49,7 @@ table.sheet td.drv { background: var(--pink); min-width: 150px; }
 table.sheet td.drv.unmatched { background: var(--yellow); font-style: italic; }
 table.sheet td.c { text-align: center; }
 table.sheet td.n { text-align: right; }
-table.sheet td.stc { border-left: 3px solid #000; min-width: 290px; }
+table.sheet td.stcab { font-weight: 700; min-width: 52px; white-space: nowrap; }
 .stc-cdv { background: var(--blue); }
 .stc-xl { background: var(--green); }
 .stc-sv { background: var(--orange); }

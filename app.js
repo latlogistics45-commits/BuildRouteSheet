@@ -70,7 +70,6 @@ const $ = (id) => document.getElementById(id);
 const state = {
   routes: null, schedule: null, drivers: null, built: null, activeTab: null,
   centroids: null, // Map routeCode -> {lat, lon}; only available via the extension's pull
-  showStc: localStorage.getItem('brs.showStc') === '1', // hidden by default; remembered
 };
 // The Build Route Sheet extension's bridge (extension/app-bridge.js) marks the page at
 // document_start, before this script runs, when the extension is installed.
@@ -500,7 +499,7 @@ function build() {
       leave: leaveLot(start, cycleLabel(r['cycle'])),
       packages: maxPackages(r['packages'], d && d['total deliveries']),
       duration: d ? parseDuration(d['route duration']) : '',
-      stc,
+      stc, stcAbbr: stcAbbr(stc, route),
       _score: stcScore(stc), _key: routeKey(route),
     };
     if (!cycles.has(label)) cycles.set(label, []);
@@ -551,7 +550,7 @@ function build() {
       staging: '', leave: blank ? leaveLot(start, cycleLabel(blank['cycle'])) : '',
       packages: maxPackages(blank && blank['packages'], d['total deliveries']),
       duration: parseDuration(d['route duration']),
-      stc, routesOnly: !!sched,
+      stc, stcAbbr: stcAbbr(stc, route), routesOnly: !!sched,
       _score: stcScore(stc), _key: key,
     };
     routesOnly.push(route);
@@ -679,6 +678,26 @@ function vehicleClass(serviceType) {
   if (t.includes('SMALL_VAN')) return 'SMALL';
   return '';
 }
+// Short service-type codes for the STC column (SP = Standard Parcel).
+const STC_ABBR = {
+  STEP: 'SPSV', XL: 'SPXL', LARGE: 'SPL', MEDIUM: 'SPM', SMALL: 'SPSM', BOX: 'BT',
+  CDV12: 'CDV12', CDV14: 'CDV14', CDV16: 'CDV16',
+};
+// A route's code: nursery routes keep their level (NR1-NR3), everything else its vehicle.
+function stcAbbr(stc, code) {
+  const nr = String(stc || '').match(/nursery route level\s*(\d)/i);
+  if (nr) return 'NR' + nr[1];
+  return STC_ABBR[routeVanClass(stc, code)] || (stc ? '?' : '');
+}
+function clsColor(cls) {
+  if (/^CDV/.test(cls)) return 'stc-cdv';
+  if (cls === 'XL') return 'stc-xl';
+  if (cls === 'STEP') return 'stc-sv';
+  return 'stc-other';
+}
+// Van numbers ending in R are rescue / sweep vans: never planned onto a route unless
+// nothing else is left.
+const isRescue = (id) => /r$/i.test(String(id).trim());
 // "STANDARD_PARCEL_EXTRA_LARGE_VAN_US" -> "Standard Parcel Extra Large Van Us"
 const prettyServiceType = (s) => String(s || 'Unknown type').toLowerCase().replace(/_/g, ' ').replace(/w/g, (c) => c.toUpperCase());
 const anVan = (c) => (/^[AEIOU]/i.test(VAN_NAMES[c] || '') ? 'an ' : 'a ') + VAN_NAMES[c];
@@ -719,10 +738,13 @@ function assignVehicles(rows) {
     return msgs;
   }
   const all = state.vehicles.filter((v) => v.id);
-  const pool = all
+  const fleet = all
     .filter((v) => v.status === 'ACTIVE' && v.operational === 'OPERATIONAL')
-    .map((v) => ({ ...v, cls: vehicleClass(v.serviceType), winter: /w$/i.test(v.id), taken: false }))
+    .map((v) => ({ ...v, cls: vehicleClass(v.serviceType), winter: /wr?$/i.test(v.id), rescue: isRescue(v.id), taken: false }))
     .sort((a, b) => vanNum(a.id) - vanNum(b.id) || a.id.localeCompare(b.id));
+  // Rescue / sweep (R) vans stay out of every normal pass; see the last resort below.
+  const pool = fleet.filter((v) => !v.rescue);
+  const rescue = fleet.filter((v) => v.rescue);
   const grounded = all.filter((v) => v.operational !== 'OPERATIONAL').length;
 
   const smallOk = (r) => r.estMiles == null || r.estMiles < Number(settings.smallVanMiles);
@@ -816,9 +838,21 @@ function assignVehicles(rows) {
   }
   // Last resort: a long small-van route with nothing else left still gets a small van.
   for (const r of open().filter((x) => x.vanClass === 'SMALL')) { const v = pick(['SMALL'], any); if (v) give(r, v, 'farSmall'); }
+  // Very last resort: a rescue / sweep (R) van of the right type, else the next size up,
+  // else a smaller standard van (W ones to winter routes first). Always flagged.
+  for (const r of open()) {
+    const smaller = VAN_SIZE[r.vanClass] ? Object.keys(VAN_SIZE).filter((c) => VAN_SIZE[c] < VAN_SIZE[r.vanClass]).reverse() : [];
+    let v = null;
+    for (const c of [r.vanClass, ...(VAN_FALLBACK[r.vanClass] || []), ...smaller]) {
+      const free = rescue.filter((x) => !x.taken && x.cls === c);
+      v = (r.winterArea && free.find((x) => x.winter)) || free.find((x) => !x.winter) || free[0];
+      if (v) break;
+    }
+    if (v) { give(r, v); r.rescueVan = true; }
+  }
   markDot(rows);
 
-  const noType = [], short = new Map(), subs = [], downs = [], farUps = [], longSmall = [], noChains = [], qual = [], stepUps = [];
+  const noType = [], rescueUsed = [], short = new Map(), subs = [], downs = [], farUps = [], longSmall = [], noChains = [], qual = [], stepUps = [];
   for (const r of rows) {
     const notes = [];
     const v = r.vanVehicle;
@@ -832,6 +866,10 @@ function assignVehicles(rows) {
       notes.push(`No operational ${VAN_NAMES[r.vanClass]} left`);
     } else {
       notes.push(`${v.id}: ${VAN_NAMES[v.cls] || v.serviceType}${v.winter ? ', winter equipped (W)' : ''} — ${v.make || ''} ${v.model || ''}`.trim());
+      if (r.rescueVan) {
+        rescueUsed.push(`${r.cx} ${v.id}${v.cls !== r.vanClass ? ` (${VAN_NAMES[v.cls]} for ${VAN_NAMES[r.vanClass]})` : ''}`);
+        notes.push('Rescue / sweep van (R): used only because no other van was left');
+      }
       if (r.vanSub === 'step') {
         const where = r.stepArea === 'station' ? 'near the station' : r.stepArea ? `near ${r.stepArea}` : 'outside the step van areas';
         stepUps.push(`${r.cx} ${v.id} (${r.packages} pkgs, ${where}${r.stepTier === 0 ? '' : ', driver not SV'})`);
@@ -867,27 +905,33 @@ function assignVehicles(rows) {
         }
       }
     }
+    if (r.rescueVan) r.vanFlag = 'warn';
     r.vanNote = notes.join(' · ');
     delete r.vanVehicle;
   }
 
   const assigned = rows.filter((r) => r.van).length;
-  state.spareVans = pool.filter((v) => !v.taken).map((v) => ({
+  state.spareVans = fleet.filter((v) => !v.taken).map((v) => ({
     van: v.id,
+    stc: STC_ABBR[v.cls] || prettyServiceType(v.serviceType),
+    stcColor: clsColor(v.cls),
     type: VAN_NAMES[v.cls] || prettyServiceType(v.serviceType),
-    special: [v.winter ? '❄ W' : '', DOT_CLASSES.has(v.cls) ? 'DOT' : ''].filter(Boolean).join(' '),
+    special: [v.rescue ? 'R' : '', v.winter ? '❄ W' : '', DOT_CLASSES.has(v.cls) ? 'DOT' : ''].filter(Boolean).join(' '),
     vehicle: [v.make, v.model].filter(Boolean).join(' '),
-    dot: DOT_CLASSES.has(v.cls), winter: v.winter,
+    dot: DOT_CLASSES.has(v.cls), winter: v.winter, rescue: v.rescue,
   }));
   const spare = new Map();
   for (const v of pool) if (!v.taken) spare.set(v.cls, (spare.get(v.cls) || 0) + 1);
-  const spareTxt = [...spare].map(([c, n]) => `${VAN_NAMES[c] || 'Other'} ${n}`).join(', ') + ' — see the Extra vans tab';
-  msgs.push(['', `🚐 Vans: ${assigned} of ${rows.length} routes assigned from ${pool.length} operational vehicles (${grounded} grounded or out of service not used).` +
+  const rescueLeft = rescue.filter((v) => !v.taken).length;
+  if (rescueLeft) spare.set('RESCUE', rescueLeft);
+  const spareTxt = [...spare].map(([c, n]) => `${c === 'RESCUE' ? 'Rescue / sweep (R)' : VAN_NAMES[c] || 'Other'} ${n}`).join(', ') + ' — see the Extra vans tab';
+  msgs.push(['', `🚐 Vans: ${assigned} of ${rows.length} routes assigned from ${pool.length} operational vehicles (${rescue.length ? rescue.length + ' rescue / sweep R vans held back; ' : ''}${grounded} grounded or out of service not used).` +
     (spareTxt ? ` Spare: ${spareTxt}.` : ' No spares left.')]);
   if (short.size) {
     msgs.push(['alert', `<b>⚠ Not enough operational vans</b> — no van assigned: ` +
       [...short].map(([c, rs]) => `<b>${esc(VAN_NAMES[c])}:</b> <span class="routes">${rs.map(esc).join(', ')}</span>`).join(' &nbsp;·&nbsp; ')]);
   }
+  if (rescueUsed.length) msgs.push(['alert', `<b>⚠ Rescue / sweep (R) van put on a route</b> — no other van was left: <span class="routes">${rescueUsed.map(esc).join('; ')}</span>`]);
   if (noChains.length) msgs.push(['alert', `<b>❄ Winter route${noChains.length === 1 ? '' : 's'} without a W (chains) van:</b> <span class="routes">${noChains.map(esc).join(', ')}</span>`]);
   if (qual.length) msgs.push(['alert', `<b>⚠ Driver not qualified for the vehicle</b> (step van needs SV, box truck needs XL in the DRIVERS tab): <span class="routes">${qual.map(esc).join('; ')}</span>`]);
   if (stepUps.length) msgs.push(['', `Spare step vans on the biggest routes within ${settings.stepVanMiles} mi of the station or ${settings.gpStepMiles} mi of Grants Pass (SV-qualified drivers first): ${stepUps.join('; ')}`]);
@@ -931,13 +975,15 @@ function renderTotals(cycles, pending, dspInit) {
 
 // ---------- render ----------
 const COLS = [
-  ['Van', 'van'], ['Driver', 'driver'], ['CX', 'cx'], ['Staging', 'staging'], ['Leave Lot', 'leave'],
-  ['Packages', 'packages'], ['Duration', 'duration'], ['Special', 'kf'], ['STC', 'stc'],
+  ['STC', 'stcAbbr'], ['Van', 'van'], ['Driver', 'driver'], ['CX', 'cx'], ['Staging', 'staging'], ['Leave Lot', 'leave'],
+  ['Packages', 'packages'], ['Duration', 'duration'], ['Special', 'kf'],
 ];
-// Extra vans tab: operational vehicles no route got.
+// Extra vans tab: operational vehicles no route got. Same layout as the route tabs:
+// STC, Van, the six route columns left blank, Special.
 const SPARE_TAB = 'Extra vans';
-const SPARE_COLS = [['Van', 'van'], ['Type', 'type'], ['Special', 'special'], ['Vehicle', 'vehicle']];
-const visibleCols = () => (state.showStc ? COLS : COLS.filter(([, k]) => k !== 'stc'));
+const SPARE_KEYS = { stcAbbr: 'stc', van: 'van', kf: 'special' };
+const SPARE_COLS = COLS.map(([h, k]) => [h, SPARE_KEYS[k] || '']);
+const visibleCols = () => COLS;
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 function render() {
@@ -1000,8 +1046,11 @@ function render() {
   if (state.activeTab === SPARE_TAB) {
     let h = '<table class="sheet spare"><thead><tr>' + SPARE_COLS.map(([x]) => `<th>${esc(x)}</th>`).join('') + '</tr></thead><tbody>';
     for (const v of spare) {
-      h += `<tr><td class="van${v.winter ? ' van-w' : ''}">${esc(v.van)}</td><td>${esc(v.type)}</td>` +
-        `<td class="kf${v.dot ? ' dot' : ''}"${v.dot ? ' title="DOT regulated vehicle"' : v.winter ? ' title="Winter equipped (chains)"' : ''}>${esc(v.special)}</td><td>${esc(v.vehicle)}</td></tr>`;
+      const tip = [v.type, v.vehicle, v.rescue ? 'Rescue / sweep van (R)' : ''].filter(Boolean).join(' — ');
+      h += `<tr><td class="c stcab ${v.stcColor}" title="${esc(tip)}">${esc(v.stc)}</td>` +
+        `<td class="van${v.winter ? ' van-w' : ''}${v.rescue ? ' van-warn' : ''}" title="${esc(tip)}">${esc(v.van)}</td>` +
+        '<td></td>'.repeat(6) +
+        `<td class="kf${v.dot ? ' dot' : ''}"${v.dot ? ' title="DOT regulated vehicle"' : v.winter ? ' title="Winter equipped (chains)"' : ''}>${esc(v.special)}</td></tr>`;
     }
     if (!spare.length) h += `<tr><td colspan="${SPARE_COLS.length}">Every operational vehicle is assigned.</td></tr>`;
     $('tableWrap').innerHTML = h + '</tbody></table>';
@@ -1009,14 +1058,13 @@ function render() {
   }
 
   const rows = cycles.get(state.activeTab);
-  const showStc = state.showStc;
-  $('stcHint').classList.toggle('hidden', showStc);
   let html = '<table class="sheet"><thead><tr>' + visibleCols().map(([h]) => `<th>${esc(h)}</th>`).join('') + '</tr></thead><tbody>';
   for (const r of rows) {
     html += (r.routesOnly ? '<tr class="routes-only" title="Only in the Routes download: not in the schedule export">' : '<tr>') +
+      `<td class="c stcab ${stcClass(r.stc)}" title="${esc(r.stc)}">${esc(r.stcAbbr)}</td>` +
       `<td class="van${r.vanFlag ? ' van-' + r.vanFlag : ''}${/w$/i.test(r.van) ? ' van-w' : ''}"${r.vanNote ? ` title="${esc(r.vanNote)}"` : ''}>${esc(r.van)}</td>` +
       `<td class="drv${r.matched ? '' : ' unmatched'}${r.fuzzy ? ' fuzzy' : ''}"${r.fuzzy ? ` title="Close-name match: ${esc(r.fuzzy)}"` : ''}>${esc(r.driver)}</td>` +
-      `<td class="c${showStc ? '' : ' ' + stcClass(r.stc)}" title="${esc(r.stc)}">${r.routesOnly ? '◆ ' : ''}${esc(r.cx)}</td>` +
+      `<td class="c" title="${esc(r.stc)}">${r.routesOnly ? '◆ ' : ''}${esc(r.cx)}</td>` +
       `<td class="c">${esc(r.staging)}</td>` +
       `<td class="c">${esc(r.leave)}</td>` +
       `<td class="n">${esc(r.packages)}</td>` +
@@ -1026,7 +1074,6 @@ function render() {
         r.farMiles != null ? `${Math.round(r.farMiles)} mi from the station (about ${r.estMiles} mi for the day, estimated)` : '',
         r.dot ? 'DOT regulated vehicle (box truck / step van)' : '',
       ].filter(Boolean).join(' · '))}"` : ''}>${esc(r.kf)}</td>` +
-      (showStc ? `<td class="stc ${stcClass(r.stc)}">${esc(r.stc)}</td>` : '') +
       '</tr>';
   }
   html += '</tbody></table>';
@@ -1044,7 +1091,7 @@ function toDelimited(sep, quote) {
   };
   const cols = state.activeTab === SPARE_TAB ? SPARE_COLS : visibleCols();
   const lines = [cols.map(([h]) => q(h)).join(sep)];
-  for (const r of activeRows()) lines.push(cols.map(([, k]) => q(r[k])).join(sep));
+  for (const r of activeRows()) lines.push(cols.map(([, k]) => q(k && r[k] != null ? r[k] : '')).join(sep));
   return lines.join('\n');
 }
 
@@ -1221,12 +1268,6 @@ $('date').addEventListener('change', () => { if ($('date').value) chooseDate($('
 $('today').onclick = () => chooseDate(localISO());
 $('pullBtn').onclick = () => pullCortex($('date').value);
 
-$('showStc').checked = state.showStc;
-$('showStc').addEventListener('change', () => {
-  state.showStc = $('showStc').checked;
-  localStorage.setItem('brs.showStc', state.showStc ? '1' : '0');
-  render();
-});
 
 // expose for testing
 window.BRS = { state, handleFiles, parseCSV, classify, build, render, setDate };

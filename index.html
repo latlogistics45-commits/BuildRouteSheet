@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Build Route Sheet</title>
-<link rel="stylesheet" href="app.css?v=2.7.4">
+<link rel="stylesheet" href="app.css?v=2.8.0">
 </head>
 <body>
 <header>
@@ -17,7 +17,7 @@
   </div>
   <span id="pullStatus" class="pull-status"></span>
   <!-- App version: bump here AND in the ?v= on app.css / app.js above and below (patch 2.1.x = small fix, minor 2.x = new feature, major = big change). The ?v= makes browsers load the new files right away. -->
-  <span class="app-version" title="App version">v2.7.4</span>
+  <span class="app-version" title="App version">v2.8.0</span>
 </header>
 <main>
 
@@ -30,15 +30,13 @@
       <button id="copyBtn">Copy for Google Sheets</button>
       <button class="secondary" id="csvBtn">Download CSV</button>
       <button class="secondary" id="printBtn">Print</button>
-      <label class="toggle"><input type="checkbox" id="showStc"> Show STC column</label>
       <span class="status" id="copyStatus"></span>
     </div>
     <div class="legend">
-      <span class="stc-cdv">CDV</span><span class="stc-xl">Extra Large Van</span><span class="stc-sv">Step Van / Other large</span><span class="stc-other">Other</span>
+      <span class="stc-cdv">CDV</span><span class="stc-xl">Extra Large Van</span><span class="stc-sv">Step Van / Other large</span><span>STC: SPSV step van · SPXL / SPL / SPM / SPSM vans · CDV12/14/16 · BT box truck · NR1-3 nursery (hover for full text)</span><span style="background:#fbd5d5"><b>R</b> = rescue / sweep van (last resort only)</span><span class="stc-other">Other</span>
       <span style="background:#f9d7b5">Close-name match (check it)</span><span style="background:var(--yellow)"><i>Driver not in DRIVERS list</i></span>
       <span><b style="color:#2b6cb0">300w</b> = winter van (chains)</span><span><b style="color:#9b2c2c">DOT</b> = box truck / step van (DOT regulated)</span><span style="background:#f9d7b5">Van: other size (ran out)</span><span style="background:#fbd5d5">Van: check it (no chains / driver not SV or XL)</span>
       <span>◆ = only in the Routes download (no staging / leave lot / packages)</span>
-      <span class="hint" id="stcHint">With STC hidden, the CX column carries the van-type color.</span>
     </div>
     <div class="print-title" id="printTitle"></div>
     <div id="tableWrap" class="table-wrap"></div>
@@ -122,6 +120,6 @@
 
 </main>
 <script src="vendor/xlsx.full.min.js"></script>
-<script src="app.js?v=2.7.4"></script>
+<script src="app.js?v=2.8.0"></script>
 </body>
 </html>
