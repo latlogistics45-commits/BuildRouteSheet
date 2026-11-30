@@ -707,7 +707,13 @@ function assignVehicles(rows) {
   markDot(rows);
   if (!state.vehicles) {
     if (state.vehicleError) msgs.push(['alert', `<b>⚠ No vans assigned:</b> couldn't get the fleet list from Cortex (${esc(state.vehicleError)}).`]);
-    else if (state.routes) msgs.push(['warn', 'Van assignment unavailable: the fleet list only comes with an automatic pull from Cortex (the extension, version 2.1.0 or later).']);
+    else if (state.routes) {
+      const ext = document.documentElement.dataset.brsExtension;
+      const old = ext && ext.split('.').map(Number).reduce((a, n, i) => a || (n !== [2, 1, 0][i] ? (n < [2, 1, 0][i] ? 1 : -1) : 0), 0) === 1;
+      msgs.push(old
+        ? ['alert', `<b>⚠ Van assignment unavailable: the Chrome extension is version ${esc(ext)}</b>, and the fleet list needs 2.1.0 or later. Update it in chrome://extensions (Reload, or Load unpacked from the extension folder), then pull again.`]
+        : ['warn', 'Van assignment unavailable: the fleet list only comes with an automatic pull from Cortex (the extension, version 2.1.0 or later).']);
+    }
     return msgs;
   }
   const all = state.vehicles.filter((v) => v.id);
