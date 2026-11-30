@@ -559,8 +559,10 @@ function build() {
     cycles.get(label).push(row);
   }
 
+  // Each tab: by Leave Lot (wave), then route number; routes with no Leave Lot go last.
+  const leaveMin = (r) => (r.leave ? parseTimeMinutes(r.leave) : Infinity);
   for (const rows of cycles.values()) {
-    rows.sort((a, b) => a._score - b._score || a._key.pfx.localeCompare(b._key.pfx) || a._key.num - b._key.num);
+    rows.sort((a, b) => (leaveMin(a) - leaveMin(b) || 0) || a._key.pfx.localeCompare(b._key.pfx) || a._key.num - b._key.num);
   }
 
   // Winter flag: route's stop center (from Cortex) is in Klamath Falls or over a pass.
