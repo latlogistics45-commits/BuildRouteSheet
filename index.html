@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Build Route Sheet</title>
-<link rel="stylesheet" href="app.css?v=2.8.1">
+<link rel="stylesheet" href="app.css?v=2.9.0">
 </head>
 <body>
 <header>
@@ -17,7 +17,7 @@
   </div>
   <span id="pullStatus" class="pull-status"></span>
   <!-- App version: bump here AND in the ?v= on app.css / app.js above and below (patch 2.1.x = small fix, minor 2.x = new feature, major = big change). The ?v= makes browsers load the new files right away. -->
-  <span class="app-version" title="App version">v2.8.1</span>
+  <span class="app-version" title="App version">v2.9.0</span>
 </header>
 <main>
 
@@ -30,12 +30,15 @@
       <button id="copyBtn">Copy for Google Sheets</button>
       <button class="secondary" id="csvBtn">Download CSV</button>
       <button class="secondary" id="printBtn">Print</button>
+      <label class="lock-c0" title="Cycle 0 and AMXL (XL route) van numbers are saved (in the drivers sheet's VAN LOCKS tab, and on this computer) the first time they're planned for a date. Later runs that day (e.g. once Cycle 1 is numbered) keep them and never give them to another route. Untick to plan every van from scratch."><input type="checkbox" id="lockC0" checked> 🔒 Keep C0 + AMXL vans</label>
+      <button class="secondary hidden" id="relockBtn" title="Save the vans shown now as today's C0 + AMXL vans, replacing the earlier ones">Lock these as the C0 + AMXL vans</button>
       <span class="status" id="copyStatus"></span>
     </div>
     <div class="legend">
       <span>STC = the van on the route:</span><span class="stc-sv">SV step van</span><span class="stc-xl">SPXL</span><span class="stc-large">SPL</span><span class="stc-cdv">CDV12/14/16</span><span class="stc-other">SPM / SPSM / BT box truck / NR1-3 nursery</span><span>(hover for the route's own service type)</span><span style="background:#fbd5d5"><b>R</b> = rescue / sweep van (last resort only)</span>
       <span style="background:#f9d7b5">Close-name match (check it)</span><span style="background:var(--yellow)"><i>Driver not in DRIVERS list</i></span>
       <span><b style="color:#2b6cb0">300w</b> = winter van (chains)</span><span><b style="color:#9b2c2c">DOT</b> = box truck / step van (DOT regulated)</span><span style="background:#f9d7b5">Van: other size (ran out)</span><span style="background:#fbd5d5">Van: check it (no chains / driver not SV or XL)</span>
+      <span><b>🔒</b> = C0 / AMXL van locked from an earlier run today</span>
       <span>◆ = only in the Routes download (no staging / leave lot / packages)</span>
     </div>
     <div class="print-title" id="printTitle"></div>
@@ -111,6 +114,11 @@
         <span>miles of Grants Pass (stop center; SV-qualified drivers first, then any driver, then the biggest route anywhere)</span>
       </div>
       <div class="row" style="margin-top:8px">
+        <label for="lockUrl">Van lock script URL</label>
+        <input type="text" id="lockUrl" size="50" placeholder="https://script.google.com/macros/s/…/exec">
+        <span>(shares the locked C0 + AMXL vans between computers through the drivers sheet's VAN LOCKS tab; blank = this computer only)</span>
+      </div>
+      <div class="row" style="margin-top:8px">
         <button class="secondary" id="saveSettings">Save on this computer</button>
         <button class="secondary" id="resetSettings">Reset to standard</button>
         <span class="status" id="settingsStatus"></span>
@@ -120,6 +128,6 @@
 
 </main>
 <script src="vendor/xlsx.full.min.js"></script>
-<script src="app.js?v=2.8.1"></script>
+<script src="app.js?v=2.9.0"></script>
 </body>
 </html>

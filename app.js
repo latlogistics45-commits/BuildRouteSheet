@@ -21,6 +21,9 @@ const DEFAULTS = {
   stepVanMiles: 15,
   // ... or within this many miles of Grants Pass.
   gpStepMiles: 5,
+  // Web app URL of apps-script/VanLocks.gs in the drivers sheet: where the locked C0 + AMXL
+  // vans are shared between computers. Blank = each computer keeps its own.
+  lockUrl: 'https://script.google.com/macros/s/AKfycbxqh_AwY8H6sTV0UDOhkzW5A6SASlJDCac1GBwnV6IjSuJomH4z7u-xuOWUm-hVmppk1A/exec',
 };
 const KLAMATH_FALLS = { lat: 42.2249, lon: -121.7817 };
 // WOR1 station / stop 1 pickup: 601 Federal Way, Central Point, OR (approximate, ~1 mi).
@@ -86,6 +89,7 @@ function setDate(iso) {
     `https://logistics.amazon.com/operations/execution/dv/routes?selectedDay=${iso}&serviceAreaId=${CORTEX_SERVICE_AREA}`;
   $('dispatchLink').href =
     `https://logistics.amazon.com/dispatch?serviceAreaId=${CORTEX_SERVICE_AREA}&date=${iso}`;
+  if (!state.sharedLock || state.sharedLock.date !== iso) loadSharedLock(iso);
   render();
 }
 
@@ -631,6 +635,7 @@ function build() {
     if (ca !== cb) return ca ? -1 : 1;
     return a[0].localeCompare(b[0]);
   }));
+  for (const [label, rows] of ordered) for (const r of rows) r._tab = label;
   if (routes || sched) msgs.push(...assignVehicles([...ordered.values()].flat()));
   return { msgs, cycles: ordered, pending, dspInit };
 }
@@ -721,12 +726,120 @@ function markDot(rows) {
   }
 }
 
+// ---------- Cycle 0 + AMXL van lock ----------
+// The sheet is built twice a day: early for Cycle 0, then again hours later once Cycle 1 is
+// numbered. By then the C0 and AMXL (XL route) drivers have their vans, so those van numbers
+// are saved per date and later runs keep them (never handing them to another route).
+// Unticking "Keep C0 + AMXL vans" plans every van from scratch without saving; the
+// "Lock these" button then makes that new plan the locked one.
+// Where it's saved: the VAN LOCKS tab of the drivers Google Sheet, through a small Apps
+// Script (apps-script/VanLocks.gs, URL in Settings), so any computer or browser sees the
+// same lock; the first van saved for a route wins. This computer also keeps a copy, used
+// when the sheet can't be reached or no script URL is set.
+const LOCK_KEY = 'brs.vanLocks';
+function readLocks() {
+  try { return JSON.parse(localStorage.getItem(LOCK_KEY) || '{}') || {}; } catch (e) { return {}; }
+}
+function writeLocks(all) {
+  const cutoff = localISO(new Date(Date.now() - 7 * 86400000)); // keep a week
+  for (const d of Object.keys(all)) if (d < cutoff) delete all[d];
+  localStorage.setItem(LOCK_KEY, JSON.stringify(all));
+}
+// The date to lock; '' when the loaded files are for another day than the one selected.
+function lockDate() {
+  const d = $('date').value;
+  if (!d || (state.schedule && state.schedule.date && state.schedule.date !== d)) return '';
+  return d;
+}
+// The shared lock for the date: { date, lock, loading, error }.
+state.sharedLock = null;
+const sharedOn = () => !!String(settings.lockUrl || '').trim();
+const sharedReady = (d) => sharedOn() && state.sharedLock && state.sharedLock.date === d &&
+  !state.sharedLock.loading && !state.sharedLock.error;
+function currentLock() {
+  const d = lockDate();
+  if (!d) return null;
+  return (sharedReady(d) ? state.sharedLock.lock : readLocks()[d]) || null;
+}
+async function loadSharedLock(date) {
+  if (!sharedOn() || !date) { state.sharedLock = null; return; }
+  const sl = state.sharedLock = { date, lock: null, loading: true, error: null };
+  try {
+    const res = await fetch(`${settings.lockUrl.trim()}?date=${encodeURIComponent(date)}`);
+    const j = await res.json();
+    if (!j.ok) throw new Error(j.error || 'script error');
+    sl.lock = j.lock;
+  } catch (e) {
+    sl.error = e.message || String(e);
+  }
+  sl.loading = false;
+  if (state.sharedLock === sl) render();
+}
+async function pushSharedLock(date, vans, replace) {
+  const sl = state.sharedLock;
+  try {
+    const res = await fetch(settings.lockUrl.trim(), {
+      method: 'POST', // text/plain body: no CORS preflight, which Apps Script can't answer
+      body: JSON.stringify({ date, vans, replace: !!replace, at: new Date().toISOString() }),
+    });
+    const j = await res.json();
+    if (!j.ok) throw new Error(j.error || 'script error');
+    if (state.sharedLock === sl) sl.lock = j.lock;
+  } catch (e) {
+    if (state.sharedLock === sl) sl.error = 'saving: ' + (e.message || String(e));
+  }
+  if (state.sharedLock === sl) render();
+}
+const lockTime = (lk) => new Date(lk.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const lockedKind = (r) => r._tab === 'C0' || r._key.pfx === 'XL';
+// Adds this run's C0 / AMXL vans to the date's lock; routes already locked keep their van.
+// With replace, this run's vans become the whole lock.
+function saveC0Lock(rows, replace) {
+  const d = lockDate();
+  if (!d) return;
+  // Never save before the shared lock has been read: another computer may already have one.
+  if (sharedOn() && state.sharedLock && state.sharedLock.date === d && state.sharedLock.loading) return;
+  const c0 = rows.filter((r) => lockedKind(r) && r.van);
+  if (!c0.length && !replace) return;
+  const base = replace ? null : currentLock();
+  const lk = { at: base ? base.at : new Date().toISOString(), vans: { ...(base ? base.vans : {}) } };
+  const added = {};
+  for (const r of c0) if (!(r.cx in lk.vans)) { lk.vans[r.cx] = r.van; added[r.cx] = r.van; }
+  if (!Object.keys(added).length && !replace) return;
+  const all = readLocks();
+  all[d] = lk;
+  writeLocks(all);
+  if (sharedReady(d)) {
+    state.sharedLock.lock = lk; // shown right away; the sheet's answer replaces it
+    pushSharedLock(d, replace ? lk.vans : added, replace);
+  }
+}
+
 // Fills r.van / r.vanNote on every row; returns messages for the page.
 function assignVehicles(rows) {
   const msgs = [];
   state.spareVans = null;
-  for (const r of rows) { r.van = ''; r.vanNote = ''; r.vanFlag = ''; r.vanSub = ''; r.vanClass = routeVanClass(r.stc, r.cx); }
+  for (const r of rows) { r.van = ''; r.vanNote = ''; r.vanFlag = ''; r.vanSub = ''; r.locked = false; r.vanClass = routeVanClass(r.stc, r.cx); }
   markDot(rows);
+  const keep = $('lockC0').checked;
+  const lock = keep ? currentLock() : null;
+  $('relockBtn').classList.toggle('hidden', keep || !lockDate() || !state.vehicles);
+  const sl = state.sharedLock;
+  if (sharedOn() && sl && sl.date === lockDate()) {
+    if (sl.loading) msgs.push(['', '🔒 Reading the locked C0 + AMXL vans from the Google Sheet…']);
+    else if (sl.error) msgs.push(['alert', `<b>⚠ Couldn't reach the shared van lock in the Google Sheet</b> (${esc(sl.error)}): using this computer's copy only. If the other run was on another computer, its C0 / AMXL vans are not protected — pull again in a minute.`]);
+  }
+  if (!keep && currentLock()) {
+    msgs.push(['alert', `<b>🔓 C0 + AMXL vans planned from scratch</b>: they may not match what C0 and AMXL drivers already have (locked at ${esc(lockTime(currentLock()))}). ` +
+      'Nothing is saved: tick <i>Keep C0 + AMXL vans</i> to go back to the locked vans, or click <i>Lock these as the C0 + AMXL vans</i> to replace them.']);
+  }
+  if (!state.vehicles && lock) {
+    // No fleet list this time, but the locked C0 / AMXL vans are still known.
+    for (const r of rows) {
+      const id = lock.vans[r.cx];
+      if (id) { r.van = id; r.locked = true; r.vanNote = `${id}: locked from the ${lockTime(lock)} run`; }
+    }
+  }
   if (!state.vehicles) {
     if (state.vehicleError) msgs.push(['alert', `<b>⚠ No vans assigned:</b> couldn't get the fleet list from Cortex (${esc(state.vehicleError)}).`]);
     else if (state.routes) {
@@ -763,6 +876,32 @@ function assignVehicles(rows) {
     r.vanVehicle = v;
     if (sub) r.vanSub = sub;
   };
+  // Locked C0 / AMXL vans go back on their routes before anything else is planned, and are
+  // never handed to another route, even when that route has since been cancelled.
+  const held = [], lockGone = [];
+  let lockedN = 0;
+  if (lock) {
+    const byCx = new Map(rows.map((r) => [r.cx, r]));
+    for (const [cx, id] of Object.entries(lock.vans)) {
+      const v = fleet.find((x) => x.id === id);
+      const r = byCx.get(cx);
+      if (!r) { if (v) v.taken = true; held.push(`${cx} ${id}`); continue; }
+      if (v) give(r, v);
+      else {
+        // Grounded or gone from the fleet list since: the driver still has the van.
+        const raw = all.find((x) => x.id === id);
+        r.van = id;
+        r.vanVehicle = {
+          id, cls: raw ? vehicleClass(raw.serviceType) : '', serviceType: raw ? raw.serviceType : '',
+          make: raw ? raw.make : '', model: raw ? raw.model : '', winter: /wr?$/i.test(id),
+          gone: raw ? 'now shows grounded / out of service' : 'is no longer in the fleet list',
+        };
+        lockGone.push(`${cx} ${id}`);
+      }
+      r.locked = true;
+      lockedN++;
+    }
+  }
   const exact = (r) => [r.vanClass];
   const up = (r) => VAN_FALLBACK[r.vanClass] || [];
   const need = rows.filter((r) => r.vanClass);
@@ -829,7 +968,7 @@ function assignVehicles(rows) {
     const small = pool.find((v) => !v.taken && v.cls === 'SMALL');
     if (!small) break;
     const q = rows
-      .filter((x) => x.vanVehicle && !x.vanSub && x.vanClass === r.vanClass && smallOk(x) && !x.winterArea)
+      .filter((x) => x.vanVehicle && !x.vanSub && !x.locked && x.vanClass === r.vanClass && smallOk(x) && !x.winterArea)
       .sort((a, b) => pkgCount(a) - pkgCount(b))[0];
     if (!q) continue;
     const v = q.vanVehicle;
@@ -867,6 +1006,8 @@ function assignVehicles(rows) {
       notes.push(`No operational ${VAN_NAMES[r.vanClass]} left`);
     } else {
       notes.push(`${v.id}: ${VAN_NAMES[v.cls] || v.serviceType}${v.winter ? ', winter equipped (W)' : ''} — ${v.make || ''} ${v.model || ''}`.trim());
+      if (r.locked) notes.push(`🔒 Locked: kept from the ${lockTime(lock)} run`);
+      if (v.gone) { r.vanFlag = 'warn'; notes.push(`This van ${v.gone} in Cortex`); }
       if (r.rescueVan) {
         rescueUsed.push(`${r.cx} ${v.id}${v.cls !== r.vanClass ? ` (${VAN_NAMES[v.cls]} for ${VAN_NAMES[r.vanClass]})` : ''}`);
         notes.push('Rescue / sweep van (R): used only because no other van was left');
@@ -931,6 +1072,10 @@ function assignVehicles(rows) {
   const spareTxt = [...spare].map(([c, n]) => `${c === 'RESCUE' ? 'Rescue / sweep (R)' : VAN_NAMES[c] || 'Other'} ${n}`).join(', ') + ' — see the Extra vans tab';
   msgs.push(['', `🚐 Vans: ${assigned} of ${rows.length} routes assigned from ${pool.length} operational vehicles (${rescue.length ? rescue.length + ' rescue / sweep R vans held back; ' : ''}${grounded} grounded or out of service not used).` +
     (spareTxt ? ` Spare: ${spareTxt}.` : ' No spares left.')]);
+  if (lockedN) msgs.push(['', `🔒 ${lockedN} C0 / AMXL van${lockedN === 1 ? '' : 's'} kept from the ${lockTime(lock)} run (untick "Keep C0 + AMXL vans" to plan them from scratch).`]);
+  if (lockGone.length) msgs.push(['alert', `<b>⚠ Locked C0 / AMXL van now grounded or out of the fleet list</b> (kept on the route, check it): <span class="routes">${lockGone.map(esc).join(', ')}</span>`]);
+  if (held.length) msgs.push(['warn', `Locked C0 / AMXL van${held.length === 1 ? '' : 's'} held back: the route is no longer in Cortex, so the van isn't given to anyone else: ${held.join(', ')}`]);
+  if (keep) saveC0Lock(rows);
   if (short.size) {
     msgs.push(['alert', `<b>⚠ Not enough operational vans</b> — no van assigned: ` +
       [...short].map(([c, rs]) => `<b>${esc(VAN_NAMES[c])}:</b> <span class="routes">${rs.map(esc).join(', ')}</span>`).join(' &nbsp;·&nbsp; ')]);
@@ -1066,7 +1211,7 @@ function render() {
   for (const r of rows) {
     html += (r.routesOnly ? '<tr class="routes-only" title="Only in the Routes download: not in the schedule export">' : '<tr>') +
       `<td class="c stcab ${r.stcColor}" title="${esc('Route: ' + (r.stc || 'no service type') + (r.van ? ' · Van ' + r.van : ''))}">${esc(r.stcAbbr)}</td>` +
-      `<td class="van${r.vanFlag ? ' van-' + r.vanFlag : ''}${/w$/i.test(r.van) ? ' van-w' : ''}"${r.vanNote ? ` title="${esc(r.vanNote)}"` : ''}>${esc(r.van)}</td>` +
+      `<td class="van${r.vanFlag ? ' van-' + r.vanFlag : ''}${/w$/i.test(r.van) ? ' van-w' : ''}${r.locked ? ' locked' : ''}"${r.vanNote ? ` title="${esc(r.vanNote)}"` : ''}>${esc(r.van)}</td>` +
       `<td class="drv${r.matched ? '' : ' unmatched'}${r.fuzzy ? ' fuzzy' : ''}"${r.fuzzy ? ` title="Close-name match: ${esc(r.fuzzy)}"` : ''}>${esc(r.driver)}</td>` +
       `<td class="c" title="${esc(r.stc)}">${r.routesOnly ? '◆ ' : ''}${esc(r.cx)}</td>` +
       `<td class="c">${esc(r.staging)}</td>` +
@@ -1188,6 +1333,7 @@ async function pullCortex(date) {
   if (!HAS_EXTENSION() || !date) return;
   const my = ++pullSeq;
   clearFiles();
+  loadSharedLock(date); // re-read: the other run may have been on another computer since
   setPull('busy', `Pulling ${date} from Cortex…`);
   const resp = await askExtension(date, (text) => { if (my === pullSeq) setPull('busy', text); });
   if (my !== pullSeq) return; // a newer date was picked meanwhile
@@ -1254,17 +1400,27 @@ $('saveSettings').onclick = () => {
   }
   saveSettings();
   showSettings();
+  loadSharedLock(lockDate());
   loadDrivers();
 };
 $('resetSettings').onclick = () => {
   Object.assign(settings, DEFAULTS);
   localStorage.removeItem('brs.settings');
   showSettings();
+  loadSharedLock(lockDate());
   loadDrivers();
 };
 $('reloadDrivers').onclick = loadDrivers;
+$('lockC0').onchange = () => render();
+$('relockBtn').onclick = () => {
+  if (!state.built) return;
+  saveC0Lock([...state.built.values()].flat(), true);
+  $('lockC0').checked = true;
+  render();
+};
 function chooseDate(iso) {
   state.dateFromUser = true;
+  $('lockC0').checked = true; // a new day always starts locked
   setDate(iso);
   pullCortex(iso);
 }

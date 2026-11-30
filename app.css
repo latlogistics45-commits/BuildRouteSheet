@@ -93,6 +93,9 @@ table.sheet td.van.van-w { color: #2b6cb0; }
 table.sheet td.van.van-sub { background: #f9d7b5; }
 table.sheet td.van.van-warn { background: #fbd5d5; }
 table.sheet td.van.van-none { background: var(--yellow); }
+table.sheet td.van.locked::after { content: " \1F512"; font-size: 9px; font-weight: 400; }
+@media print { table.sheet td.van.locked::after { content: none; } }
+.lock-c0 { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; font-size: 13px; cursor: pointer; }
 table.sheet td.kf.dot:not(.yes) { color: #9b2c2c; font-weight: 700; }
 table.sheet.spare td { padding-right: 16px; }
 .tab.spare-tab { font-style: italic; }
