@@ -207,6 +207,26 @@ function parseDuration(s) {
   if (m) return +m[1] * 60 + +m[2];
   return s;
 }
+// The Routes download's "Planned Departure Time" is when the van leaves the loadout area,
+// 20 minutes after the wave (schedule "Start time"). Returns the wave start in minutes.
+const WAVE_MINUTES = 20;
+function waveStart(d) {
+  const dep = d ? parseTimeMinutes(d['planned departure time']) : null;
+  return dep == null ? null : dep - WAVE_MINUTES;
+}
+function leaveLot(start, label) {
+  if (start == null) return '';
+  const off = label === 'C0' ? settings.offC0 : label === 'C1' ? settings.offC1 : settings.offOther;
+  return fmtHHMM(start - Number(off));
+}
+// Packages: the higher of the schedule's count and the Routes download's total deliveries
+// (the schedule's can lag behind, and it's blank for a route the schedule doesn't number).
+function maxPackages(...vals) {
+  const nums = vals.map((v) => String(v == null ? '' : v).trim()).filter((v) => v !== '' && !isNaN(+v)).map(Number);
+  if (nums.length) return Math.max(...nums);
+  const text = vals.find((v) => v != null && String(v).trim() !== '');
+  return text == null ? '' : String(text).trim();
+}
 function padStaging(s) {
   s = String(s || '').trim();
   // STG.C1 -> STG.C01 (matches the sheet's LEN=6 rule, generalized)
@@ -429,6 +449,10 @@ function build() {
   // One entry per route: first non-helper row for driver; first row for everything else.
   const byRoute = new Map();
   const schedPending = new Map();
+  // Unnumbered schedule rows by DA ID. When a route is rescued (split between drivers),
+  // the schedule export can drop its route number from the original driver's row; the
+  // Routes download still lists that driver, so the row can be matched back by ID.
+  const blankById = new Map();
   let schedDsp = 0;
   for (const r of sched ? sched.rows : []) {
     let route = r['route'];
@@ -440,6 +464,7 @@ function build() {
       else if (r['cycle']) {
         const label = cycleLabel(r['cycle']);
         schedPending.set(label, (schedPending.get(label) || 0) + 1);
+        if (r['da id']) blankById.set(r['da id'], r);
       }
       continue;
     }
@@ -463,15 +488,13 @@ function build() {
     const who = daFull || altFull ? preferredName(daFull, altFull) : { name: '', matched: true };
     if (!who.matched) unmatched.push(`${route}: ${daFull || altFull}`);
     if (who.fuzzy) fuzzy.push(`${route}: ${who.fuzzy}`);
-    const off = label === 'C0' ? settings.offC0 : label === 'C1' ? settings.offC1 : settings.offOther;
-    const start = parseTimeMinutes(r['start time']);
-    const pk = r['packages'];
+    const start = parseTimeMinutes(r['start time']) ?? waveStart(d);
     const row = {
       driver: who.name, matched: who.matched, fuzzy: who.fuzzy || '', cx: route,
       drivers: who.name && who.matched ? [who.name] : [],
       staging: padStaging(r['staging']),
-      leave: start == null ? '' : fmtHHMM(start - Number(off)),
-      packages: pk === '' ? '' : (isNaN(+pk) ? pk : +pk),
+      leave: leaveLot(start, label),
+      packages: maxPackages(r['packages'], d && d['total deliveries']),
       duration: d ? parseDuration(d['route duration']) : '',
       stc,
       _score: stcScore(stc), _key: routeKey(route),
@@ -481,9 +504,10 @@ function build() {
   }
 
   // The Routes download is the master list: add every route it has that the schedule
-  // export doesn't. Staging, Leave Lot and Packages only exist in the schedule, so they
-  // stay blank. The tab is the cycle most used by scheduled routes with the same prefix
-  // (e.g. XL* -> AMXL 1), else "Other".
+  // export doesn't. Staging only exists in the schedule, so it stays blank; packages come
+  // from the download's total deliveries and Leave Lot from its departure time. The tab is
+  // the cycle of the driver's unnumbered schedule row (a rescued route), else the cycle
+  // most used by scheduled routes with the same prefix (e.g. XL* -> AMXL 1), else "Other".
   const prefixCycle = new Map();
   for (const [label, rows] of cycles) {
     for (const r of rows) {
@@ -497,7 +521,17 @@ function build() {
     if (byRoute.has(route)) continue;
     const key = routeKey(route);
     const counts = prefixCycle.get(key.pfx);
-    const label = rules.get(key.pfx) || (counts ? [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0] : (sched ? 'Other' : 'Routes'));
+    const ids = String(d['transporter id'] || '').split('|').map((s) => s.trim()).filter(Boolean);
+    const blank = ids.map((id) => blankById.get(id)).find(Boolean);
+    if (blank) {
+      // It's this route's row after all, not a route still waiting on a number.
+      blankById.delete(blank['da id']);
+      const l = cycleLabel(blank['cycle']);
+      if (schedPending.get(l) > 1) schedPending.set(l, schedPending.get(l) - 1); else schedPending.delete(l);
+    }
+    const label = rules.get(key.pfx) || (blank && cycleLabel(blank['cycle'])) ||
+      (counts ? [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0] : (sched ? 'Other' : 'Routes'));
+    const start = (blank && parseTimeMinutes(blank['start time'])) ?? waveStart(d);
     const names = String(d['driver name'] || '').split('|').map((s) => s.trim()).filter(Boolean);
     const whos = names.map((n) => preferredName(n, ''));
     whos.forEach((w, i) => {
@@ -509,7 +543,8 @@ function build() {
       driver: whos.map((w) => w.name).join(' / '), matched: whos.every((w) => w.matched),
       fuzzy: whos.map((w) => w.fuzzy).filter(Boolean).join('; '), cx: route,
       drivers: whos.filter((w) => w.matched && w.name).map((w) => w.name),
-      staging: '', leave: '', packages: '',
+      staging: '', leave: leaveLot(start, label),
+      packages: maxPackages(blank && blank['packages'], d['total deliveries']),
       duration: parseDuration(d['route duration']),
       stc, routesOnly: !!sched,
       _score: stcScore(stc), _key: key,
@@ -558,10 +593,10 @@ function build() {
   }
 
   if (!routes) msgs.push(['warn', 'No Routes download loaded yet: Duration and STC columns will be blank.']);
-  if (!sched) msgs.push(['warn', 'No schedule export loaded yet: Staging, Leave Lot and Packages are blank and routes are not split by cycle.']);
+  if (!sched) msgs.push(['warn', 'No schedule export loaded yet: Staging is blank and routes are not split by cycle.']);
   if (routes && sched) {
     const missing = [...byRoute.keys()].filter((k) => !dl.has(k));
-    if (routesOnly.length) msgs.push(['alert', `<b>⚠ ${routesOnly.length} route${routesOnly.length === 1 ? ' is' : 's are'} only in the Routes download</b> (not in the schedule export), so ${routesOnly.length === 1 ? 'it has' : 'they have'} no staging, leave lot or packages. Marked ◆ in the sheet: <span class="routes">${routesOnly.map(esc).join(', ')}</span>`]);
+    if (routesOnly.length) msgs.push(['alert', `<b>⚠ ${routesOnly.length} route${routesOnly.length === 1 ? ' is' : 's are'} only in the Routes download</b> (not numbered in the schedule export, e.g. a rescued route), so ${routesOnly.length === 1 ? 'it has' : 'they have'} no staging; leave lot and packages come from the Routes download. Marked ◆ in the sheet: <span class="routes">${routesOnly.map(esc).join(', ')}</span>`]);
     if (missing.length) msgs.push(['alert', `<b>⚠ ${missing.length} route${missing.length === 1 ? ' is' : 's are'} in the schedule export but not in the Routes download</b>, so ${missing.length === 1 ? 'it has' : 'they have'} no duration or STC: <span class="routes">${missing.map(esc).join(', ')}</span>`]);
   }
   // Both files may list the same unnumbered slots, so don't add them together: use the
