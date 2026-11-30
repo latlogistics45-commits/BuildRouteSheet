@@ -6,7 +6,7 @@ const DEFAULTS = {
   driversTab: 'DRIVERS',
   offC0: 10,
   offC1: 5,
-  offOther: 5,
+  offOther: 0,
   // Routes whose code starts with these letters always go on this tab, e.g. "MRA=C1, XYZ=C0".
   prefixTabs: 'MRA=C1',
   // Routes whose stop center is within this many miles of Klamath Falls get the KF flag
@@ -214,13 +214,10 @@ function parseDuration(s) {
   if (m) return +m[1] * 60 + +m[2];
   return s;
 }
-// The Routes download's "Planned Departure Time" is when the van leaves the loadout area,
-// 20 minutes after the wave (schedule "Start time"). Returns the wave start in minutes.
-const WAVE_MINUTES = 20;
-function waveStart(d) {
-  const dep = d ? parseTimeMinutes(d['planned departure time']) : null;
-  return dep == null ? null : dep - WAVE_MINUTES;
-}
+// Leave Lot comes only from the schedule export: a row's Start time minus the lead time for
+// that row's own cycle (C0 10 min, C1 5 min, others such as AMXL 0 by default). The Routes
+// download's departure times are not used: they don't line up with the waves on every
+// route type (MRA, XL).
 function leaveLot(start, label) {
   if (start == null) return '';
   const off = label === 'C0' ? settings.offC0 : label === 'C1' ? settings.offC1 : settings.offOther;
@@ -495,12 +492,12 @@ function build() {
     const who = daFull || altFull ? preferredName(daFull, altFull) : { name: '', matched: true };
     if (!who.matched) unmatched.push(`${route}: ${daFull || altFull}`);
     if (who.fuzzy) fuzzy.push(`${route}: ${who.fuzzy}`);
-    const start = parseTimeMinutes(r['start time']) ?? waveStart(d);
+    const start = parseTimeMinutes(r['start time']);
     const row = {
       driver: who.name, matched: who.matched, fuzzy: who.fuzzy || '', cx: route,
       drivers: who.name && who.matched ? [who.name] : [],
       staging: padStaging(r['staging']),
-      leave: leaveLot(start, label),
+      leave: leaveLot(start, cycleLabel(r['cycle'])),
       packages: maxPackages(r['packages'], d && d['total deliveries']),
       duration: d ? parseDuration(d['route duration']) : '',
       stc,
@@ -512,8 +509,9 @@ function build() {
 
   // The Routes download is the master list: add every route it has that the schedule
   // export doesn't. Staging only exists in the schedule, so it stays blank; packages come
-  // from the download's total deliveries and Leave Lot from its departure time. The tab is
-  // the cycle of the driver's unnumbered schedule row (a rescued route), else the cycle
+  // from the download's total deliveries. Leave Lot comes only from the driver's unnumbered
+  // schedule row (a rescued route), else stays blank. The tab is the cycle of that row,
+  // else the cycle
   // most used by scheduled routes with the same prefix (e.g. XL* -> AMXL 1), else "Other".
   const prefixCycle = new Map();
   for (const [label, rows] of cycles) {
@@ -538,7 +536,7 @@ function build() {
     }
     const label = rules.get(key.pfx) || (blank && cycleLabel(blank['cycle'])) ||
       (counts ? [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0] : (sched ? 'Other' : 'Routes'));
-    const start = (blank && parseTimeMinutes(blank['start time'])) ?? waveStart(d);
+    const start = blank ? parseTimeMinutes(blank['start time']) : null;
     const names = String(d['driver name'] || '').split('|').map((s) => s.trim()).filter(Boolean);
     const whos = names.map((n) => preferredName(n, ''));
     whos.forEach((w, i) => {
@@ -550,7 +548,7 @@ function build() {
       driver: whos.map((w) => w.name).join(' / '), matched: whos.every((w) => w.matched),
       fuzzy: whos.map((w) => w.fuzzy).filter(Boolean).join('; '), cx: route,
       drivers: whos.filter((w) => w.matched && w.name).map((w) => w.name),
-      staging: '', leave: leaveLot(start, label),
+      staging: '', leave: blank ? leaveLot(start, cycleLabel(blank['cycle'])) : '',
       packages: maxPackages(blank && blank['packages'], d['total deliveries']),
       duration: parseDuration(d['route duration']),
       stc, routesOnly: !!sched,
@@ -603,7 +601,9 @@ function build() {
   if (!sched) msgs.push(['warn', 'No schedule export loaded yet: Staging is blank and routes are not split by cycle.']);
   if (routes && sched) {
     const missing = [...byRoute.keys()].filter((k) => !dl.has(k));
-    if (routesOnly.length) msgs.push(['alert', `<b>⚠ ${routesOnly.length} route${routesOnly.length === 1 ? ' is' : 's are'} only in the Routes download</b> (not numbered in the schedule export, e.g. a rescued route), so ${routesOnly.length === 1 ? 'it has' : 'they have'} no staging; leave lot and packages come from the Routes download. Marked ◆ in the sheet: <span class="routes">${routesOnly.map(esc).join(', ')}</span>`]);
+    if (routesOnly.length) msgs.push(['alert', `<b>⚠ ${routesOnly.length} route${routesOnly.length === 1 ? ' is' : 's are'} only in the Routes download</b> (not numbered in the schedule export, e.g. a rescued route), so ${routesOnly.length === 1 ? 'it has' : 'they have'} no staging; packages come from the Routes download. Marked ◆ in the sheet: <span class="routes">${routesOnly.map(esc).join(', ')}</span>`]);
+    const noLeave = allRows.filter((r) => r.routesOnly && !r.leave).map((r) => r.cx);
+    if (noLeave.length) msgs.push(['alert', `<b>⚠ No Leave Lot time for ${noLeave.length} route${noLeave.length === 1 ? '' : 's'}</b> (not on the schedule export, so the wave isn't known): check the wave in Cortex: <span class="routes">${noLeave.map(esc).join(', ')}</span>`]);
     if (missing.length) msgs.push(['alert', `<b>⚠ ${missing.length} route${missing.length === 1 ? ' is' : 's are'} in the schedule export but not in the Routes download</b>, so ${missing.length === 1 ? 'it has' : 'they have'} no duration or STC: <span class="routes">${missing.map(esc).join(', ')}</span>`]);
   }
   // Both files may list the same unnumbered slots, so don't add them together: use the
