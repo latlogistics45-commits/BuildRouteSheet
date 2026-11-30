@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Build Route Sheet",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Pulls the Cortex Routes download and Dispatch schedule export for a date into the Build Route Sheet app.",
   "icons": {
     "16": "icons/icon16.png",
@@ -27,7 +27,7 @@
       "world": "MAIN"
     },
     {
-      "matches": ["https://latlogistics45-commits.github.io/BuildRouteSheet/*"],
+      "matches": ["https://latlogistics45-commits.github.io/BuildRouteSheet/*", "http://localhost/*"],
       "js": ["app-bridge.js"],
       "run_at": "document_start"
     }

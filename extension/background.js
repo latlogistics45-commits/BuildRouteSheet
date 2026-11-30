@@ -7,7 +7,7 @@
 // Cortex signs its data requests per session, so the worker opens the two Cortex pages for
 // the chosen date in background tabs, clicks the same buttons a person would (Routes
 // download icon; Dispatch > Export schedule > Download), catches the .xlsx file each page
-// builds plus the route locations, closes the tabs and hands everything to the app page
+// builds plus the route locations and the fleet list, closes the tabs and hands everything to the app page
 // through app-bridge.js. Nothing is saved to the Downloads folder.
 
 const APP_URL = 'https://latlogistics45-commits.github.io/BuildRouteSheet/';
@@ -105,7 +105,7 @@ async function pageGrab(kind, date) {
 
   try {
     // Catch the file the page builds (a Blob) instead of letting it save to Downloads.
-    let armed = false, captured = null, fileName = null, centroids = null;
+    let armed = false, captured = null, fileName = null, centroids = null, vehicles = null;
     const origCreate = URL.createObjectURL;
     URL.createObjectURL = function (obj) {
       const u = origCreate.apply(this, arguments);
@@ -125,6 +125,27 @@ async function pageGrab(kind, date) {
     };
 
     if (kind === 'routes') {
+      // The fleet list (vehicle numbers, type, operational / grounded) for van assignment.
+      // Any Cortex page can ask for it, so it comes along with the routes tab.
+      const fleet = (async () => {
+        const out = [];
+        let key = null;
+        for (let page = 0; page < 20; page++) {
+          const q = 'vehicleStatuses=ACTIVE,MAINTENANCE,PENDING' + (key ? '&continuationKey=' + encodeURIComponent(key) : '');
+          const res = await fetch('/fleet-management/api/vehicles?' + q, { credentials: 'include' });
+          if (!res.ok) throw new Error('fleet list HTTP ' + res.status);
+          const d = ((await res.json()) || {}).data || {};
+          for (const v of d.vehicles || []) {
+            out.push({
+              id: v.dspVehicleId, status: v.status, operational: v.operationalStatus,
+              serviceType: v.serviceType, make: v.make, model: v.model,
+            });
+          }
+          key = d.continuationKey;
+          if (!key) break;
+        }
+        return out;
+      })().catch((e) => ({ error: e.message }));
       const btn = await until(() => document.querySelector('button[aria-describedby="download_button_tooltip"]'), 60000, 'the Routes download button');
       await until(() => performance.getEntriesByType('resource').some((e) => e.name.includes('/route-summaries')), 60000, 'the routes to load');
       // cortex-hook.js keeps the route-summaries response; wait for the one for our date
@@ -139,6 +160,7 @@ async function pageGrab(kind, date) {
             .map((r) => ({ route: r.routeCode, lat: r.centroid.latitude, lon: r.centroid.longitude }));
         } catch (e) { /* leave centroids null; the app says the KF check is unavailable */ }
       }
+      vehicles = await fleet;
       armed = true;
       btn.click();
     } else {
@@ -158,7 +180,7 @@ async function pageGrab(kind, date) {
     const bytes = new Uint8Array(await captured.blob.arrayBuffer());
     let bin = '';
     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-    return { name: fileName || (kind === 'routes' ? 'Routes.xlsx' : 'Dispatch.xlsx'), b64: btoa(bin), centroids };
+    return { name: fileName || (kind === 'routes' ? 'Routes.xlsx' : 'Dispatch.xlsx'), b64: btoa(bin), centroids, vehicles };
   } catch (e) {
     return { error: e.message };
   }

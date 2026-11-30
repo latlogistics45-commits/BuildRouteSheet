@@ -14,6 +14,8 @@ const DEFAULTS = {
   kfRadius: 30,
   // Routes whose stop center is farther than this from the station get the long-distance flag.
   farMiles: 50,
+  // Small vans only go on routes estimated under this many miles for the day.
+  smallVanMiles: 100,
 };
 const KLAMATH_FALLS = { lat: 42.2249, lon: -121.7817 };
 // WOR1 station / stop 1 pickup: 601 Federal Way, Central Point, OR (approximate, ~1 mi).
@@ -31,6 +33,9 @@ function winterArea(c) {
   if (c.lat > SEXTON_SUMMIT.lat && c.lon < -123.0) return 'Sexton Pass (Roseburg)';
   return '';
 }
+// Cortex gives no route distance, so the day's miles are estimated from the stop center:
+// out and back by road (straight line x 1.25 each way) plus 20 mi between stops.
+const estDayMiles = (straight) => Math.round(straight * 1.25 * 2 + 20);
 function milesBetween(a, b) {
   const R = 3958.8, rad = (x) => (x * Math.PI) / 180;
   const dLat = rad(b.lat - a.lat), dLon = rad(b.lon - a.lon);
@@ -294,11 +299,15 @@ async function loadDrivers() {
     const map = new Map();
     const loose = new Map(); // looseKey -> goesBy, or null when two drivers collide
     const list = [];
+    const quals = new Map(); // goesBy -> Set of qualifications from column C ("CDV, XL, SV")
     for (const r of rows.slice(1)) {
       const cortex = norm(r[0]);
       const goesBy = String(r[1] || '').trim();
       if (!cortex || !goesBy) continue;
       if (!map.has(cortex)) map.set(cortex, goesBy);
+      const q = quals.get(goesBy) || new Set();
+      for (const t of String(r[2] || '').split(/[,;/\s]+/)) if (t) q.add(t.toUpperCase());
+      quals.set(goesBy, q);
       const k = looseKey(r[0]);
       if (k) loose.set(k, loose.has(k) && loose.get(k) !== goesBy ? null : goesBy);
       list.push({ full: String(r[0]).trim(), tokens: nameTokens(r[0]), goesBy });
@@ -307,9 +316,11 @@ async function loadDrivers() {
     state.drivers = map;
     state.driversLoose = loose;
     state.driverList = list;
+    state.driverQuals = quals;
     $('driversStatus').textContent = `Drivers list loaded: ${map.size} names from the ${settings.driversTab} tab.`;
   } catch (e) {
     state.drivers = new Map();
+    state.driverQuals = null;
     $('driversStatus').className = 'status err';
     $('driversStatus').textContent = `Could not load drivers list (${e.message}). Names will show as in Cortex. Check the sheet's link sharing or Settings.`;
   }
@@ -457,6 +468,7 @@ function build() {
     const pk = r['packages'];
     const row = {
       driver: who.name, matched: who.matched, fuzzy: who.fuzzy || '', cx: route,
+      drivers: who.name && who.matched ? [who.name] : [],
       staging: padStaging(r['staging']),
       leave: start == null ? '' : fmtHHMM(start - Number(off)),
       packages: pk === '' ? '' : (isNaN(+pk) ? pk : +pk),
@@ -496,6 +508,7 @@ function build() {
     const row = {
       driver: whos.map((w) => w.name).join(' / '), matched: whos.every((w) => w.matched),
       fuzzy: whos.map((w) => w.fuzzy).filter(Boolean).join('; '), cx: route,
+      drivers: whos.filter((w) => w.matched && w.name).map((w) => w.name),
       staging: '', leave: '', packages: '',
       duration: parseDuration(d['route duration']),
       stc, routesOnly: !!sched,
@@ -519,6 +532,7 @@ function build() {
       r.winterArea = winterArea(c);
       r.farMiles = c ? milesBetween(STATION, c) : null;
       r.far = r.farMiles != null && r.farMiles > Number(settings.farMiles);
+      r.estMiles = r.farMiles == null ? null : estDayMiles(r.farMiles);
       r.kf = [r.winterArea ? '❄' : '', r.far ? '🛣️' : ''].filter(Boolean).join(' ');
     }
     const kfs = rows.filter((r) => r.winterArea).map((r) => r.cx);
@@ -574,7 +588,229 @@ function build() {
     if (ca !== cb) return ca ? -1 : 1;
     return a[0].localeCompare(b[0]);
   }));
+  if (routes || sched) msgs.push(...assignVehicles([...ordered.values()].flat()));
   return { msgs, cycles: ordered, pending, dspInit };
+}
+
+// ---------- vans ----------
+// Each route gets an operational vehicle of the type in its Delivery service type.
+// Vehicle numbers ending in W have chains (winter equipped) and go to the ❄ routes first.
+// Types are matched by size: route text "Standard Parcel - Extra Large Van - US" and fleet
+// serviceType "STANDARD_PARCEL_EXTRA_LARGE_VAN_US" are both XL.
+const VAN_NAMES = {
+  XL: 'Extra Large Van', LARGE: 'Large Van', MEDIUM: 'Medium Van', SMALL: 'Small Van',
+  CDV12: 'CDV 12ft', CDV14: 'CDV 14ft', CDV16: 'CDV 16ft', STEP: 'Step Van', BOX: 'Box Truck',
+};
+// When none of the right type are left, the next size up is used (and flagged).
+// Step vans and box trucks have no stand-in.
+const VAN_FALLBACK = {
+  SMALL: ['MEDIUM', 'LARGE', 'XL'], MEDIUM: ['LARGE', 'XL'], LARGE: ['XL'],
+  CDV12: ['CDV14', 'CDV16'], CDV14: ['CDV16'],
+};
+function routeVanClass(stc, code) {
+  // XL1, XL2, ... are AMXL routes: always a box truck (the 500s).
+  if (routeKey(code || '').pfx === 'XL') return 'BOX';
+  const t = String(stc || '').toLowerCase();
+  if (t.includes('box truck')) return 'BOX';
+  if (t.includes('step van')) return 'STEP';
+  const cdv = t.match(/(?:cdv|custom delivery van)\s*(\d{2})\s*ft/);
+  if (cdv) return 'CDV' + cdv[1];
+  if (t.includes('extra large van')) return 'XL';
+  if (t.includes('large van')) return 'LARGE';
+  if (t.includes('medium van')) return 'MEDIUM';
+  if (t.includes('small van')) return 'SMALL';
+  // Nursery (new-driver) and ride-along routes run in a standard Extra Large van.
+  if (t.includes('nursery') || t.includes('on-road experience')) return 'XL';
+  return '';
+}
+function vehicleClass(serviceType) {
+  const t = String(serviceType || '').toUpperCase();
+  if (t.includes('BOX_TRUCK')) return 'BOX';
+  if (t.includes('STEP_VAN')) return 'STEP';
+  const cdv = t.match(/CUSTOM_DELIVERY_VAN_(\d{2})FT/);
+  if (cdv) return 'CDV' + cdv[1];
+  if (t.includes('EXTRA_LARGE_VAN')) return 'XL';
+  if (t.includes('LARGE_VAN')) return 'LARGE';
+  if (t.includes('MEDIUM_VAN')) return 'MEDIUM';
+  if (t.includes('SMALL_VAN')) return 'SMALL';
+  return '';
+}
+// "STANDARD_PARCEL_EXTRA_LARGE_VAN_US" -> "Standard Parcel Extra Large Van Us"
+const prettyServiceType = (s) => String(s || 'Unknown type').toLowerCase().replace(/_/g, ' ').replace(/w/g, (c) => c.toUpperCase());
+const anVan = (c) => (/^[AEIOU]/i.test(VAN_NAMES[c] || '') ? 'an ' : 'a ') + VAN_NAMES[c];
+const vanNum = (id) => parseInt(String(id).match(/\d+/) || ['0'], 10);
+// Driver qualification each vehicle class needs (DRIVERS tab column C).
+const VAN_QUAL = { STEP: 'SV', BOX: 'XL' };
+// Box trucks and step vans are DOT regulated: marked DOT in the Special column.
+const DOT_CLASSES = new Set(['BOX', 'STEP']);
+// Standard van sizes, smallest first, for putting small routes in smaller vans.
+const VAN_SIZE = { SMALL: 1, MEDIUM: 2, LARGE: 3, XL: 4 };
+const pkgCount = (r) => (typeof r.packages === 'number' ? r.packages : 1e9);
+
+// DOT flag in the Special column: the route's vehicle (or, with no van yet, its type) is a
+// box truck or step van.
+function markDot(rows) {
+  for (const r of rows) {
+    const cls = r.vanVehicle ? r.vanVehicle.cls : r.vanClass;
+    r.dot = DOT_CLASSES.has(cls);
+    r.kf = [r.winterArea ? '❄' : '', r.far ? '🛣️' : '', r.dot ? 'DOT' : ''].filter(Boolean).join(' ');
+  }
+}
+
+// Fills r.van / r.vanNote on every row; returns messages for the page.
+function assignVehicles(rows) {
+  const msgs = [];
+  state.spareVans = null;
+  for (const r of rows) { r.van = ''; r.vanNote = ''; r.vanFlag = ''; r.vanSub = ''; r.vanClass = routeVanClass(r.stc, r.cx); }
+  markDot(rows);
+  if (!state.vehicles) {
+    if (state.vehicleError) msgs.push(['alert', `<b>⚠ No vans assigned:</b> couldn't get the fleet list from Cortex (${esc(state.vehicleError)}).`]);
+    else if (state.routes) msgs.push(['warn', 'Van assignment unavailable: the fleet list only comes with an automatic pull from Cortex (the extension, version 2.1.0 or later).']);
+    return msgs;
+  }
+  const all = state.vehicles.filter((v) => v.id);
+  const pool = all
+    .filter((v) => v.status === 'ACTIVE' && v.operational === 'OPERATIONAL')
+    .map((v) => ({ ...v, cls: vehicleClass(v.serviceType), winter: /w$/i.test(v.id), taken: false }))
+    .sort((a, b) => vanNum(a.id) - vanNum(b.id) || a.id.localeCompare(b.id));
+  const grounded = all.filter((v) => v.operational !== 'OPERATIONAL').length;
+
+  const smallOk = (r) => r.estMiles == null || r.estMiles < Number(settings.smallVanMiles);
+  const pick = (classes, ok, r) => {
+    for (const c of classes) {
+      if (c === 'SMALL' && r && !smallOk(r)) continue; // keep small vans on short routes
+      const v = pool.find((x) => !x.taken && x.cls === c && ok(x));
+      if (v) return v;
+    }
+    return null;
+  };
+  const give = (r, v, sub) => {
+    v.taken = true;
+    r.van = v.id;
+    r.vanVehicle = v;
+    if (sub) r.vanSub = sub;
+  };
+  const exact = (r) => [r.vanClass];
+  const up = (r) => VAN_FALLBACK[r.vanClass] || [];
+  const need = rows.filter((r) => r.vanClass);
+  // Winter routes first, so they get the W vans.
+  // Then the most packages first, so if a size runs out it's the small routes left over
+  // (they go in smaller vans below). A route with no package count is treated as big.
+  const pk = (r) => (typeof r.packages === 'number' ? r.packages : 1e9);
+  const open = () => need.filter((r) => !r.van).sort((a, b) =>
+    (b.winterArea ? 1 : 0) - (a.winterArea ? 1 : 0) || pk(b) - pk(a));
+  const isW = (v) => v.winter, notW = (v) => !v.winter, any = () => true;
+  for (const r of open().filter((x) => x.winterArea)) { const v = pick(exact(r), isW, r); if (v) give(r, v); }
+  for (const r of open().filter((x) => x.winterArea)) { const v = pick(up(r), isW, r); if (v) give(r, v, 'winter'); }
+  // Everyone else: right type, keeping W vans for last; then the next size up.
+  for (const r of open()) { const v = pick(exact(r), notW, r) || pick(exact(r), any, r); if (v) give(r, v); }
+  for (const r of open()) { const v = pick(up(r), notW, r) || pick(up(r), any, r); if (v) give(r, v, r.vanClass === 'SMALL' && !smallOk(r) ? 'far' : 'size'); }
+  // Still short (e.g. not enough Extra Large vans): the spare smaller vans go to the routes
+  // with the fewest packages, the smallest route in the smallest van. When there are more
+  // spares than routes, the biggest spares are used.
+  const shortRows = open().filter((r) => VAN_SIZE[r.vanClass]).sort((a, b) => pkgCount(a) - pkgCount(b));
+  if (shortRows.length) {
+    const top = Math.max(...shortRows.map((r) => VAN_SIZE[r.vanClass]));
+    const spares = pool.filter((v) => !v.taken && VAN_SIZE[v.cls] && VAN_SIZE[v.cls] < top)
+      .sort((a, b) => VAN_SIZE[b.cls] - VAN_SIZE[a.cls] || (a.winter ? 1 : 0) - (b.winter ? 1 : 0) || vanNum(a.id) - vanNum(b.id));
+    const chosen = spares.slice(0, shortRows.length).reverse(); // smallest first
+    for (const r of shortRows) {
+      const i = chosen.findIndex((v) => VAN_SIZE[v.cls] < VAN_SIZE[r.vanClass] && (v.cls !== 'SMALL' || smallOk(r)));
+      if (i >= 0) give(r, chosen.splice(i, 1)[0], 'down');
+    }
+  }
+  // A far route still without a van, while a small van sits spare: a nearby route of the
+  // same type (fewest packages, not a winter route) moves into the small van and hands
+  // its van over.
+  for (const r of open().filter((x) => VAN_SIZE[x.vanClass] > 1 && !smallOk(x))) {
+    const small = pool.find((v) => !v.taken && v.cls === 'SMALL');
+    if (!small) break;
+    const q = rows
+      .filter((x) => x.vanVehicle && !x.vanSub && x.vanClass === r.vanClass && smallOk(x) && !x.winterArea)
+      .sort((a, b) => pkgCount(a) - pkgCount(b))[0];
+    if (!q) continue;
+    const v = q.vanVehicle;
+    r.van = v.id;
+    r.vanVehicle = v;
+    give(q, small, 'down');
+  }
+  // Last resort: a long small-van route with nothing else left still gets a small van.
+  for (const r of open().filter((x) => x.vanClass === 'SMALL')) { const v = pick(['SMALL'], any); if (v) give(r, v, 'farSmall'); }
+  markDot(rows);
+
+  const noType = [], short = new Map(), subs = [], downs = [], farUps = [], longSmall = [], noChains = [], qual = [];
+  for (const r of rows) {
+    const notes = [];
+    const v = r.vanVehicle;
+    if (!r.vanClass) {
+      noType.push(r.cx);
+      r.vanFlag = 'none';
+      notes.push(`Unknown vehicle type for "${r.stc || 'no service type'}"`);
+    } else if (!v) {
+      short.set(r.vanClass, [...(short.get(r.vanClass) || []), r.cx]);
+      r.vanFlag = 'none';
+      notes.push(`No operational ${VAN_NAMES[r.vanClass]} left`);
+    } else {
+      notes.push(`${v.id}: ${VAN_NAMES[v.cls] || v.serviceType}${v.winter ? ', winter equipped (W)' : ''} — ${v.make || ''} ${v.model || ''}`.trim());
+      if (r.vanSub) {
+        if (r.vanSub === 'farSmall') { r.vanFlag = 'warn'; longSmall.push(`${r.cx} ${v.id} (~${r.estMiles} mi)`); }
+        else (r.vanSub === 'down' ? downs : r.vanSub === 'far' ? farUps : subs).push(`${r.cx} ${v.id} (${VAN_NAMES[v.cls]} for ${VAN_NAMES[r.vanClass]}${r.vanSub === 'down' ? ', ' + (r.packages === '' ? '? pkgs' : r.packages + ' pkgs') : ''})`);
+        r.vanFlag = 'sub';
+        notes.push(r.vanSub === 'winter'
+          ? `Route calls for ${anVan(r.vanClass)}, but there is no winter-equipped one, so a bigger W van (chains)`
+          : r.vanSub === 'far'
+            ? `Small van route, but about ${r.estMiles} mi for the day (small vans are kept for routes under ${settings.smallVanMiles} mi), so a bigger van`
+          : r.vanSub === 'farSmall'
+            ? `About ${r.estMiles} mi for the day (over ${settings.smallVanMiles}), but no bigger van was left`
+          : r.vanSub === 'down'
+            ? `Route calls for ${anVan(r.vanClass)}; none left, so a smaller van (${r.packages === '' ? 'packages unknown' : r.packages + ' packages'}, one of the smallest routes)`
+            : `Route calls for ${anVan(r.vanClass)}; none left, so the next size up`);
+      }
+      if (r.winterArea && !v.winter) {
+        noChains.push(`${r.cx} (${v.id})`);
+        r.vanFlag = 'warn';
+        notes.push('Winter route but no winter-equipped (W) van was left of this type');
+      }
+      const need = VAN_QUAL[v.cls];
+      if (need && state.driverQuals) {
+        const missing = (r.drivers || []).filter((d) => !(state.driverQuals.get(d) || new Set()).has(need));
+        if (missing.length) {
+          qual.push(`${r.cx} ${v.id}: ${missing.join(', ')}`);
+          r.vanFlag = 'warn';
+          notes.push(`${missing.join(', ')} not marked ${need} in the DRIVERS tab`);
+        }
+      }
+    }
+    r.vanNote = notes.join(' · ');
+    delete r.vanVehicle;
+  }
+
+  const assigned = rows.filter((r) => r.van).length;
+  state.spareVans = pool.filter((v) => !v.taken).map((v) => ({
+    van: v.id,
+    type: VAN_NAMES[v.cls] || prettyServiceType(v.serviceType),
+    special: [v.winter ? '❄ W' : '', DOT_CLASSES.has(v.cls) ? 'DOT' : ''].filter(Boolean).join(' '),
+    vehicle: [v.make, v.model].filter(Boolean).join(' '),
+    dot: DOT_CLASSES.has(v.cls), winter: v.winter,
+  }));
+  const spare = new Map();
+  for (const v of pool) if (!v.taken) spare.set(v.cls, (spare.get(v.cls) || 0) + 1);
+  const spareTxt = [...spare].map(([c, n]) => `${VAN_NAMES[c] || 'Other'} ${n}`).join(', ') + ' — see the Extra vans tab';
+  msgs.push(['', `🚐 Vans: ${assigned} of ${rows.length} routes assigned from ${pool.length} operational vehicles (${grounded} grounded or out of service not used).` +
+    (spareTxt ? ` Spare: ${spareTxt}.` : ' No spares left.')]);
+  if (short.size) {
+    msgs.push(['alert', `<b>⚠ Not enough operational vans</b> — no van assigned: ` +
+      [...short].map(([c, rs]) => `<b>${esc(VAN_NAMES[c])}:</b> <span class="routes">${rs.map(esc).join(', ')}</span>`).join(' &nbsp;·&nbsp; ')]);
+  }
+  if (noChains.length) msgs.push(['alert', `<b>❄ Winter route${noChains.length === 1 ? '' : 's'} without a W (chains) van:</b> <span class="routes">${noChains.map(esc).join(', ')}</span>`]);
+  if (qual.length) msgs.push(['alert', `<b>⚠ Driver not qualified for the vehicle</b> (step van needs SV, box truck needs XL in the DRIVERS tab): <span class="routes">${qual.map(esc).join('; ')}</span>`]);
+  if (subs.length) msgs.push(['warn', `Bigger van used (the right size ran out, or a winter route needed a W van): ${subs.join('; ')}`]);
+  if (farUps.length) msgs.push(['', `Small-van routes over ~${settings.smallVanMiles} mi given a bigger van (estimated miles): ${farUps.join('; ')}`]);
+  if (longSmall.length) msgs.push(['warn', `Small van on a long route (no bigger van left): ${longSmall.join('; ')}`]);
+  if (downs.length) msgs.push(['warn', `Smaller van used (not enough of the right size; given to the routes with the fewest packages): ${downs.join('; ')}`]);
+  if (noType.length) msgs.push(['warn', `Couldn't tell the vehicle type for: ${noType.join(', ')} (no van assigned)`]);
+  if (!state.centroids && rows.some((r) => r.van)) msgs.push(['warn', 'Without route locations, W (chains) vans were not reserved for winter routes.']);
+  return msgs;
 }
 
 // Total routes, broken down by route type (CX, TX, AX, MRA, XL, ...).
@@ -607,9 +843,12 @@ function renderTotals(cycles, pending, dspInit) {
 
 // ---------- render ----------
 const COLS = [
-  ['Driver', 'driver'], ['CX', 'cx'], ['Staging', 'staging'], ['Leave Lot', 'leave'],
+  ['Van', 'van'], ['Driver', 'driver'], ['CX', 'cx'], ['Staging', 'staging'], ['Leave Lot', 'leave'],
   ['Packages', 'packages'], ['Duration', 'duration'], ['Special', 'kf'], ['STC', 'stc'],
 ];
+// Extra vans tab: operational vehicles no route got.
+const SPARE_TAB = 'Extra vans';
+const SPARE_COLS = [['Van', 'van'], ['Type', 'type'], ['Special', 'special'], ['Vehicle', 'vehicle']];
 const visibleCols = () => (state.showStc ? COLS : COLS.filter(([, k]) => k !== 'stc'));
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
@@ -648,7 +887,8 @@ function render() {
     return;
   }
   $('output').classList.remove('hidden');
-  if (!cycles.has(state.activeTab)) state.activeTab = cycles.keys().next().value;
+  const spare = state.spareVans;
+  if (!cycles.has(state.activeTab) && !(state.activeTab === SPARE_TAB && spare)) state.activeTab = cycles.keys().next().value;
   renderTotals(cycles, pending, dspInit);
 
   const tabs = $('tabs');
@@ -660,6 +900,25 @@ function render() {
     t.onclick = () => { state.activeTab = label; render(); };
     tabs.appendChild(t);
   }
+  if (spare) {
+    const t = document.createElement('div');
+    t.className = 'tab spare-tab' + (state.activeTab === SPARE_TAB ? ' active' : '');
+    t.textContent = `${SPARE_TAB} (${spare.length})`;
+    t.title = 'Operational vehicles not assigned to a route';
+    t.onclick = () => { state.activeTab = SPARE_TAB; render(); };
+    tabs.appendChild(t);
+  }
+  $('printTitle').textContent = `${state.activeTab} — ${sel}${state.schedule && state.schedule.station ? ' — ' + state.schedule.station : ''}`;
+  if (state.activeTab === SPARE_TAB) {
+    let h = '<table class="sheet spare"><thead><tr>' + SPARE_COLS.map(([x]) => `<th>${esc(x)}</th>`).join('') + '</tr></thead><tbody>';
+    for (const v of spare) {
+      h += `<tr><td class="van${v.winter ? ' van-w' : ''}">${esc(v.van)}</td><td>${esc(v.type)}</td>` +
+        `<td class="kf${v.dot ? ' dot' : ''}"${v.dot ? ' title="DOT regulated vehicle"' : v.winter ? ' title="Winter equipped (chains)"' : ''}>${esc(v.special)}</td><td>${esc(v.vehicle)}</td></tr>`;
+    }
+    if (!spare.length) h += `<tr><td colspan="${SPARE_COLS.length}">Every operational vehicle is assigned.</td></tr>`;
+    $('tableWrap').innerHTML = h + '</tbody></table>';
+    return;
+  }
 
   const rows = cycles.get(state.activeTab);
   const showStc = state.showStc;
@@ -667,25 +926,27 @@ function render() {
   let html = '<table class="sheet"><thead><tr>' + visibleCols().map(([h]) => `<th>${esc(h)}</th>`).join('') + '</tr></thead><tbody>';
   for (const r of rows) {
     html += (r.routesOnly ? '<tr class="routes-only" title="Only in the Routes download: not in the schedule export">' : '<tr>') +
+      `<td class="van${r.vanFlag ? ' van-' + r.vanFlag : ''}${/w$/i.test(r.van) ? ' van-w' : ''}"${r.vanNote ? ` title="${esc(r.vanNote)}"` : ''}>${esc(r.van)}</td>` +
       `<td class="drv${r.matched ? '' : ' unmatched'}${r.fuzzy ? ' fuzzy' : ''}"${r.fuzzy ? ` title="Close-name match: ${esc(r.fuzzy)}"` : ''}>${esc(r.driver)}</td>` +
       `<td class="c${showStc ? '' : ' ' + stcClass(r.stc)}" title="${esc(r.stc)}">${r.routesOnly ? '◆ ' : ''}${esc(r.cx)}</td>` +
       `<td class="c">${esc(r.staging)}</td>` +
       `<td class="c">${esc(r.leave)}</td>` +
       `<td class="n">${esc(r.packages)}</td>` +
       `<td class="n">${esc(r.duration)}</td>` +
-      `<td class="kf${r.winterArea ? ' yes' : ''}${r.far ? ' far' : ''}"${r.farMiles != null ? ` title="${esc([
+      `<td class="kf${r.winterArea ? ' yes' : ''}${r.far ? ' far' : ''}${r.dot ? ' dot' : ''}"${r.farMiles != null || r.dot ? ` title="${esc([
         r.winterArea ? `Winter route: ${r.winterArea}` : '',
-        `${Math.round(r.farMiles)} mi from the station`,
+        r.farMiles != null ? `${Math.round(r.farMiles)} mi from the station (about ${r.estMiles} mi for the day, estimated)` : '',
+        r.dot ? 'DOT regulated vehicle (box truck / step van)' : '',
       ].filter(Boolean).join(' · '))}"` : ''}>${esc(r.kf)}</td>` +
       (showStc ? `<td class="stc ${stcClass(r.stc)}">${esc(r.stc)}</td>` : '') +
       '</tr>';
   }
   html += '</tbody></table>';
   $('tableWrap').innerHTML = html;
-  $('printTitle').textContent = `${state.activeTab} — ${sel}${state.schedule && state.schedule.station ? ' — ' + state.schedule.station : ''}`;
 }
 
 function activeRows() {
+  if (state.activeTab === SPARE_TAB) return state.spareVans || [];
   return state.built ? state.built.get(state.activeTab) || [] : [];
 }
 function toDelimited(sep, quote) {
@@ -693,7 +954,7 @@ function toDelimited(sep, quote) {
     v = String(v);
     return quote && /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v.replace(/[\t\n]/g, ' ');
   };
-  const cols = visibleCols();
+  const cols = state.activeTab === SPARE_TAB ? SPARE_COLS : visibleCols();
   const lines = [cols.map(([h]) => q(h)).join(sep)];
   for (const r of activeRows()) lines.push(cols.map(([, k]) => q(r[k])).join(sep));
   return lines.join('\n');
@@ -744,7 +1005,7 @@ document.addEventListener('drop', (e) => { e.preventDefault(); if (e.dataTransfe
 $('filePicker').addEventListener('change', (e) => { handleFiles([...e.target.files], pickerHint); e.target.value = ''; });
 
 function clearFiles() {
-  state.routes = state.schedule = state.built = state.centroids = null;
+  state.routes = state.schedule = state.built = state.centroids = state.vehicles = state.vehicleError = null;
   for (const b of [$('dropRoutes'), $('dropSchedule')]) {
     b.classList.remove('ok');
     b.querySelector('span').textContent = 'Drop CSV/XLSX here or click';
@@ -797,6 +1058,9 @@ async function pullCortex(date) {
   }
   const cents = resp.files.map((f) => f.centroids).find(Array.isArray);
   state.centroids = cents ? new Map(cents.map((c) => [c.route, { lat: c.lat, lon: c.lon }])) : null;
+  const fleet = resp.files.map((f) => f.vehicles).find((v) => v);
+  state.vehicles = Array.isArray(fleet) ? fleet : null;
+  state.vehicleError = fleet && fleet.error ? fleet.error : null;
   await handleFiles(resp.files.map((f) => new File([b64ToBytes(f.b64)], f.name)));
   const t = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   setPull('', `Pulled ${date} from Cortex at ${t}.`);

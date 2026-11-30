@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Build Route Sheet</title>
-<link rel="stylesheet" href="app.css?v=2.1.1">
+<link rel="stylesheet" href="app.css?v=2.4.0">
 </head>
 <body>
 <header>
@@ -17,7 +17,7 @@
   </div>
   <span id="pullStatus" class="pull-status"></span>
   <!-- App version: bump here AND in the ?v= on app.css / app.js above and below (patch 2.1.x = small fix, minor 2.x = new feature, major = big change). The ?v= makes browsers load the new files right away. -->
-  <span class="app-version" title="App version">v2.1.1</span>
+  <span class="app-version" title="App version">v2.4.0</span>
 </header>
 <main>
 
@@ -36,6 +36,7 @@
     <div class="legend">
       <span class="stc-cdv">CDV</span><span class="stc-xl">Extra Large Van</span><span class="stc-sv">Step Van / Other large</span><span class="stc-other">Other</span>
       <span style="background:#f9d7b5">Close-name match (check it)</span><span style="background:var(--yellow)"><i>Driver not in DRIVERS list</i></span>
+      <span><b style="color:#2b6cb0">300w</b> = winter van (chains)</span><span><b style="color:#9b2c2c">DOT</b> = box truck / step van (DOT regulated)</span><span style="background:#f9d7b5">Van: other size (ran out)</span><span style="background:#fbd5d5">Van: check it (no chains / driver not SV or XL)</span>
       <span>◆ = only in the Routes download (no staging / leave lot / packages)</span>
       <span class="hint" id="stcHint">With STC hidden, the CX column carries the van-type color.</span>
     </div>
@@ -100,6 +101,11 @@
         <span>miles (routes whose stop center is farther than this from the station get the 🛣️ flag)</span>
       </div>
       <div class="row" style="margin-top:8px">
+        <label for="smallVanMiles">Small vans only on routes under</label>
+        <input type="number" id="smallVanMiles" min="1" max="500">
+        <span>miles for the day (estimated from the stop center: out and back by road plus 20 mi between stops)</span>
+      </div>
+      <div class="row" style="margin-top:8px">
         <button class="secondary" id="saveSettings">Save on this computer</button>
         <button class="secondary" id="resetSettings">Reset to standard</button>
         <span class="status" id="settingsStatus"></span>
@@ -109,6 +115,6 @@
 
 </main>
 <script src="vendor/xlsx.full.min.js"></script>
-<script src="app.js?v=2.1.1"></script>
+<script src="app.js?v=2.4.0"></script>
 </body>
 </html>
