@@ -24,16 +24,21 @@ chrome.action.onClicked.addListener(async () => {
   }
 });
 
-// app-bridge.js opens a port per pull: {date} in; {type:'progress', text} and
-// {type:'result', ok, files | error} out.
+// app-bridge.js opens a port per pull: {date, what} in; {type:'progress', text} and
+// {type:'result', ok, files | phones | error} out. what = 'phones' only reads the drivers
+// on each route and their work phone numbers (the end-of-day "Final" check); anything else
+// is the normal two-file pull.
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'pullCortex') return;
   let open = true;
   port.onDisconnect.addListener(() => { open = false; });
   const send = (msg) => { if (open) port.postMessage(msg); };
   port.onMessage.addListener((msg) => {
-    pull(msg && msg.date, (text) => send({ type: 'progress', text }))
-      .then((files) => send({ type: 'result', ok: true, files }))
+    const progress = (text) => send({ type: 'progress', text });
+    const job = msg && msg.what === 'phones'
+      ? pullPhones(msg.date, progress).then((phones) => ({ type: 'result', ok: true, phones }))
+      : pull(msg && msg.date, progress).then((files) => ({ type: 'result', ok: true, files }));
+    job.then(send)
       .catch((e) => send({ type: 'result', ok: false, error: e.message }));
   });
 });
@@ -51,22 +56,30 @@ async function pull(date, progress) {
   return Promise.all([step('routes'), step('dispatch')]);
 }
 
+// Final check: the drivers on each route and their work phone numbers, from the routes
+// page's own route-summaries data (kept by cortex-hook.js). Nothing is downloaded.
+async function pullPhones(date, progress) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date))) throw new Error('bad date ' + date);
+  progress(`Reading drivers and phone numbers for ${date} from Cortex…`);
+  return grab('phones', date);
+}
+
 async function grab(kind, date) {
-  const url = kind === 'routes'
+  const url = kind !== 'dispatch'
     ? `${CORTEX}operations/execution/dv/routes?selectedDay=${date}&serviceAreaId=${SERVICE_AREA}&brs=1`
     : `${CORTEX}dispatch?serviceAreaId=${SERVICE_AREA}&date=${date}`;
-  const label = kind === 'routes' ? 'Routes download' : 'Schedule export';
+  const label = kind === 'routes' ? 'Routes download' : kind === 'phones' ? 'Phone numbers' : 'Schedule export';
   const tab = await chrome.tabs.create({ url, active: false });
   try {
     await waitForLoad(tab.id, 60000);
     const t = await chrome.tabs.get(tab.id);
     if (!t.url || !t.url.startsWith(CORTEX) || /signin|login|\/ap\//i.test(t.url)) {
-      throw new Error('you are not logged in to Cortex. Log in at logistics.amazon.com, then click "Pull from Cortex".');
+      throw new Error('you are not logged in to Cortex. Log in at logistics.amazon.com, then click "Run".');
     }
     const [res] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       world: 'MAIN',
-      func: pageGrab,
+      func: kind === 'phones' ? pagePhones : pageGrab,
       args: [kind, date],
     });
     const r = res && res.result;
@@ -181,6 +194,32 @@ async function pageGrab(kind, date) {
     let bin = '';
     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
     return { name: fileName || (kind === 'routes' ? 'Routes.xlsx' : 'Dispatch.xlsx'), b64: btoa(bin), centroids, vehicles };
+  } catch (e) {
+    return { error: e.message };
+  }
+}
+
+// Runs inside the Cortex routes page (page's own JS world). Must be self-contained.
+// route-summaries lists, per route, its transporters (driver ids in order; more than one
+// when the route was rescued / split) and, at the top level, each transporter's name and
+// work phone number (there once the driver has signed in).
+async function pagePhones(date) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  try {
+    const forDate = () => (window.__brsRouteSummaries || []).filter((s) => s.url.includes('localDate=' + date)).pop();
+    const end = Date.now() + 60000;
+    while (!forDate() && Date.now() < end) await sleep(250);
+    if (!window.__brsRouteSummaries) return { error: 'the extension could not watch the routes page (reload the extension and try again)' };
+    if (!forDate()) return { error: 'timed out waiting for the routes to load' };
+    await sleep(1500); // a later answer for the same date may still come in
+    const d = JSON.parse(forDate().text);
+    const people = (d.transporters || []).map((t) => ({
+      id: t.transporterId, first: t.firstName || '', last: t.lastName || '', phone: t.workPhoneNumber || '',
+    }));
+    const routes = (d.rmsRouteSummaries || []).filter((r) => r.routeCode).map((r) => ({
+      route: r.routeCode, ids: (r.transporters || []).map((t) => t.transporterId).filter(Boolean),
+    }));
+    return { routes, people };
   } catch (e) {
     return { error: e.message };
   }

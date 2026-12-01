@@ -90,8 +90,10 @@ function setDate(iso) {
   $('dispatchLink').href =
     `https://logistics.amazon.com/dispatch?serviceAreaId=${CORTEX_SERVICE_AREA}&date=${iso}`;
   if (!state.sharedLock || state.sharedLock.date !== iso) loadSharedLock(iso);
+  $('pullBtn').textContent = iso === localISO() ? 'Run for today' : `Run for ${shortDate(iso)}`;
   render();
 }
+const shortDate = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString([], { weekday: 'short', month: 'numeric', day: 'numeric' });
 
 // ---------- CSV / XLSX parsing ----------
 function parseCSV(text) {
@@ -499,6 +501,7 @@ function build() {
     const row = {
       driver: who.name, matched: who.matched, fuzzy: who.fuzzy || '', cx: route,
       drivers: who.name && who.matched ? [who.name] : [],
+      daIds: [(e.driverRow || r)['da id']].filter(Boolean),
       staging: padStaging(r['staging']),
       leave: leaveLot(start, cycleLabel(r['cycle'])),
       packages: maxPackages(r['packages'], d && d['total deliveries']),
@@ -551,6 +554,7 @@ function build() {
       driver: whos.map((w) => w.name).join(' / '), matched: whos.every((w) => w.matched),
       fuzzy: whos.map((w) => w.fuzzy).filter(Boolean).join('; '), cx: route,
       drivers: whos.filter((w) => w.matched && w.name).map((w) => w.name),
+      daIds: ids,
       staging: '', leave: blank ? leaveLot(start, cycleLabel(blank['cycle'])) : '',
       packages: maxPackages(blank && blank['packages'], d['total deliveries']),
       duration: parseDuration(d['route duration']),
@@ -637,7 +641,97 @@ function build() {
   }));
   for (const [label, rows] of ordered) for (const r of rows) r._tab = label;
   if (routes || sched) msgs.push(...assignVehicles([...ordered.values()].flat()));
+  msgs.push(...applyPhones([...ordered.values()].flat()));
   return { msgs, cycles: ordered, pending, dspInit };
+}
+
+// ---------- Final: drivers + phone numbers ----------
+// Run late in the day with its own button, after the sheet is built. It reads who Cortex has
+// on each route now and their work phone numbers (there once the driver has signed in), checks
+// the route and driver against the sheet, and fills the Phone column. It never touches vans.
+// state.phones = { date, at, routes: Map routeCode -> [{ id, name, phone }] }
+const PHONES_KEY = 'brs.phones';
+state.phones = null;
+const fmtPhone = (p) => {
+  const d = String(p || '').replace(/\D/g, '');
+  const ten = d.length === 11 && d[0] === '1' ? d.slice(1) : d.length === 10 ? d : '';
+  return ten ? `(${ten.slice(0, 3)}) ${ten.slice(3, 6)}-${ten.slice(6)}` : String(p || '').trim();
+};
+const phonesFor = (date) => (state.phones && state.phones.date === date ? state.phones : null);
+function setPhones(date, raw, at) {
+  const people = new Map((raw.people || []).map((p) => [p.id, p]));
+  const routes = new Map();
+  for (const r of raw.routes || []) {
+    routes.set(r.route, r.ids.map((id) => {
+      const p = people.get(id) || {};
+      return { id, name: [p.first, p.last].filter(Boolean).join(' '), phone: fmtPhone(p.phone) };
+    }));
+  }
+  state.phones = { date, at, routes };
+}
+function applyPhones(rows) {
+  const ph = phonesFor($('date').value);
+  for (const r of rows) { r.phone = ''; r.phoneFlag = ''; r.phoneNote = ''; }
+  if (!ph) return [];
+  const msgs = [], diff = [], gone = [], noPhone = [];
+  for (const r of rows) {
+    const list = ph.routes.get(r.cx);
+    if (!list || !list.length) {
+      r.phoneFlag = 'warn';
+      r.phoneNote = 'This route is not in Cortex any more (or has no driver)';
+      gone.push(r.cx);
+      continue;
+    }
+    // The sheet's driver: same DA ID, else the same name (after the DRIVERS tab's go-by names).
+    const sheetNames = new Set([r.driver, ...(r.drivers || [])].filter(Boolean).map(norm));
+    const same = (t) => (r.daIds || []).includes(t.id) ||
+      sheetNames.has(norm(preferredName(t.name, '').name)) || sheetNames.has(norm(t.name));
+    const mine = list.filter(same);
+    const others = list.filter((t) => !same(t));
+    const shown = mine.length ? mine : list;
+    r.phone = shown.map((t) => t.phone || '?').join(' / ');
+    const notes = shown.map((t) => `${t.name}: ${t.phone || 'no phone in Cortex yet'}`);
+    if (!mine.length) {
+      r.phoneFlag = 'warn';
+      const cx = list.map((t) => preferredName(t.name, '').name || t.name).join(' / ');
+      notes.unshift(`Cortex has ${cx} on this route, not ${r.driver || 'the driver on the sheet'}`);
+      diff.push(`${r.cx}: sheet ${r.driver || '(none)'} → Cortex ${cx}`);
+    } else if (others.length) {
+      notes.push(`Also on this route (rescue / split): ${others.map((t) => `${t.name} ${t.phone || ''}`.trim()).join(', ')}`);
+    }
+    if (shown.some((t) => !t.phone)) {
+      if (!r.phoneFlag) r.phoneFlag = 'sub';
+      noPhone.push(r.cx);
+    }
+    r.phoneNote = notes.join(' · ');
+  }
+  const onSheet = new Set(rows.map((r) => r.cx));
+  const extra = [...ph.routes.keys()].filter((c) => !onSheet.has(c) && !DSP_INIT_RE.test(c));
+  const withPhone = rows.filter((r) => r.phone && !/\?/.test(r.phone)).length;
+  const t = new Date(ph.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  msgs.push(['', `📞 Final check from Cortex at ${t}: ${withPhone} of ${rows.length} routes have a phone number (hover a number to see the driver it belongs to). Vans were not changed.`]);
+  if (diff.length) msgs.push(['alert', `<b>📞 Driver on the sheet doesn't match Cortex</b> (the phone shown is Cortex's driver; check the route): <span class="routes">${diff.map(esc).join('; ')}</span>`]);
+  if (gone.length) msgs.push(['alert', `<b>📞 On the sheet but not in Cortex now</b> (no phone): <span class="routes">${gone.map(esc).join(', ')}</span>`]);
+  if (extra.length) msgs.push(['warn', `In Cortex now but not on the sheet (run the sheet again to add them): ${extra.join(', ')}`]);
+  if (noPhone.length) msgs.push(['warn', `No phone number in Cortex yet (driver not signed in?): ${noPhone.join(', ')}`]);
+  return msgs;
+}
+const DSP_INIT_RE = /dsp[\s_-]*initiated/i;
+function savePhones() {
+  try {
+    const all = JSON.parse(localStorage.getItem(PHONES_KEY) || '{}') || {};
+    const p = state.phones;
+    all[p.date] = { at: p.at, routes: [...p.routes].map(([route, list]) => ({ route, list })) };
+    const cutoff = localISO(new Date(Date.now() - 3 * 86400000));
+    for (const d of Object.keys(all)) if (d < cutoff) delete all[d];
+    localStorage.setItem(PHONES_KEY, JSON.stringify(all));
+  } catch (e) { /* storage full: still shown, just not kept */ }
+}
+function restorePhones(date) {
+  try {
+    const s = (JSON.parse(localStorage.getItem(PHONES_KEY) || '{}') || {})[date];
+    state.phones = s ? { date, at: s.at, routes: new Map(s.routes.map((x) => [x.route, x.list])) } : null;
+  } catch (e) { state.phones = null; }
 }
 
 // ---------- vans ----------
@@ -1132,7 +1226,9 @@ const COLS = [
 const SPARE_TAB = 'Extra vans';
 const SPARE_KEYS = { stcAbbr: 'stc', van: 'van', kf: 'special' };
 const SPARE_COLS = COLS.map(([h, k]) => [h, SPARE_KEYS[k] || '']);
-const visibleCols = () => COLS;
+// The Phone column only shows once the Final check has been run for the date.
+const PHONE_COL = ['Phone', 'phone'];
+const visibleCols = () => (phonesFor($('date').value) ? [...COLS, PHONE_COL] : COLS);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 function render() {
@@ -1170,6 +1266,7 @@ function render() {
     return;
   }
   $('output').classList.remove('hidden');
+  $('copyPhonesBtn').classList.toggle('hidden', !phonesFor(sel));
   const spare = state.spareVans;
   if (!cycles.has(state.activeTab) && !(state.activeTab === SPARE_TAB && spare)) state.activeTab = cycles.keys().next().value;
   renderTotals(cycles, pending, dspInit);
@@ -1207,6 +1304,7 @@ function render() {
   }
 
   const rows = cycles.get(state.activeTab);
+  const showPhone = visibleCols().includes(PHONE_COL);
   let html = '<table class="sheet"><thead><tr>' + visibleCols().map(([h]) => `<th>${esc(h)}</th>`).join('') + '</tr></thead><tbody>';
   for (const r of rows) {
     html += (r.routesOnly ? '<tr class="routes-only" title="Only in the Routes download: not in the schedule export">' : '<tr>') +
@@ -1223,6 +1321,7 @@ function render() {
         r.farMiles != null ? `${Math.round(r.farMiles)} mi from the station (about ${r.estMiles} mi for the day, estimated)` : '',
         r.dot ? 'DOT regulated vehicle (box truck / step van)' : '',
       ].filter(Boolean).join(' · '))}"` : ''}>${esc(r.kf)}</td>` +
+      (showPhone ? `<td class="phone${r.phoneFlag ? ' van-' + r.phoneFlag : ''}"${r.phoneNote ? ` title="${esc(r.phoneNote)}"` : ''}>${esc(r.phone)}</td>` : '') +
       '</tr>';
   }
   html += '</tbody></table>';
@@ -1303,7 +1402,7 @@ $('clearFiles').onclick = clearFiles;
 // "Export schedule", catches the two .xlsx files (and route locations) and sends them back
 // through its bridge script with window.postMessage.
 let bridgeSeq = 0;
-function askExtension(date, onProgress) {
+function askExtension(date, onProgress, what) {
   return new Promise((resolve) => {
     const id = `pull${Date.now()}_${bridgeSeq++}`;
     const onMsg = (ev) => {
@@ -1313,14 +1412,14 @@ function askExtension(date, onProgress) {
       if (m.type === 'result') { window.removeEventListener('message', onMsg); resolve(m); }
     };
     window.addEventListener('message', onMsg);
-    window.postMessage({ source: 'brs-app', type: 'pullCortex', id, date }, location.origin);
+    window.postMessage({ source: 'brs-app', type: 'pullCortex', id, date, what }, location.origin);
   });
 }
 function setPull(kind, text) {
   const el = $('pullStatus');
   el.className = 'pull-status' + (kind === 'err' ? ' err' : '');
   el.innerHTML = (kind === 'busy' ? '<span class="spinner"></span>' : '') + esc(text);
-  $('pullBtn').disabled = kind === 'busy';
+  $('pullBtn').disabled = $('finalBtn').disabled = kind === 'busy';
 }
 function b64ToBytes(b64) {
   const bin = atob(b64);
@@ -1341,14 +1440,80 @@ async function pullCortex(date) {
     setPull('err', `Couldn't pull ${date}: ${(resp && resp.error) || 'no answer from the extension'}`);
     return;
   }
-  const cents = resp.files.map((f) => f.centroids).find(Array.isArray);
+  const at = new Date().toISOString();
+  saveRun(date, resp.files, at);
+  await useFiles(resp.files);
+  setPull('', `Pulled ${date} from Cortex at ${clock(at)}.`);
+}
+const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+async function useFiles(files) {
+  const cents = files.map((f) => f.centroids).find(Array.isArray);
   state.centroids = cents ? new Map(cents.map((c) => [c.route, { lat: c.lat, lon: c.lon }])) : null;
-  const fleet = resp.files.map((f) => f.vehicles).find((v) => v);
+  const fleet = files.map((f) => f.vehicles).find((v) => v);
   state.vehicles = Array.isArray(fleet) ? fleet : null;
   state.vehicleError = fleet && fleet.error ? fleet.error : null;
-  await handleFiles(resp.files.map((f) => new File([b64ToBytes(f.b64)], f.name)));
-  const t = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  setPull('', `Pulled ${date} from Cortex at ${t}.`);
+  await handleFiles(files.map((f) => new File([b64ToBytes(f.b64)], f.name)));
+}
+
+// ---------- last run, kept on this computer ----------
+// The sheet only runs when "Run" is clicked, never on its own. The last run for each date is
+// kept here, so closing and reopening the page shows it again without asking Cortex (which
+// could re-plan the Cycle 1 vans).
+const RUN_KEY = 'brs.lastRun';
+function saveRun(date, files, at) {
+  try {
+    const all = JSON.parse(localStorage.getItem(RUN_KEY) || '{}') || {};
+    all[date] = { at, files };
+    const cutoff = localISO(new Date(Date.now() - 2 * 86400000));
+    for (const d of Object.keys(all)) if (d < cutoff) delete all[d];
+    localStorage.setItem(RUN_KEY, JSON.stringify(all));
+  } catch (e) {
+    // Too big for this browser's storage: keep only this date.
+    try { localStorage.setItem(RUN_KEY, JSON.stringify({ [date]: { at, files } })); } catch (e2) { /* not kept */ }
+  }
+}
+async function restoreRun(date) {
+  restorePhones(date);
+  let saved = null;
+  try { saved = (JSON.parse(localStorage.getItem(RUN_KEY) || '{}') || {})[date]; } catch (e) { /* ignore */ }
+  if (!saved || !HAS_EXTENSION()) {
+    render();
+    if (HAS_EXTENSION()) setPull('', `Not run yet for ${date === localISO() ? 'today' : date}. Click "${$('pullBtn').textContent}" to pull it from Cortex.`);
+    return;
+  }
+  await useFiles(saved.files);
+  setPull('', `Showing the ${clock(saved.at)} run for ${date === localISO() ? 'today' : date} (saved on this computer). Click "${$('pullBtn').textContent}" to pull fresh from Cortex.`);
+}
+
+// ---------- Final: phone numbers (needs extension 2.2.0+) ----------
+const extAtLeast = (want) => {
+  const have = String(document.documentElement.dataset.brsExtension || '0').split('.').map(Number);
+  const w = want.split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((have[i] || 0) !== w[i]) return (have[i] || 0) > w[i];
+  return true;
+};
+async function pullPhones(date) {
+  if (!HAS_EXTENSION() || !date) return;
+  if (!extAtLeast('2.2.0')) {
+    setPull('err', `The Final check needs the Chrome extension 2.2.0 or later (this one is ${document.documentElement.dataset.brsExtension}). Reload it in chrome://extensions, then refresh this page.`);
+    return;
+  }
+  if (!state.built || !state.built.size) {
+    setPull('err', `Run the sheet for ${date === localISO() ? 'today' : date} first; the Final check fills in its Phone column.`);
+    return;
+  }
+  const my = ++pullSeq;
+  setPull('busy', `Final check: reading drivers and phone numbers for ${date}…`);
+  const resp = await askExtension(date, (text) => { if (my === pullSeq) setPull('busy', text); }, 'phones');
+  if (my !== pullSeq) return;
+  if (!resp || !resp.ok || !resp.phones) {
+    setPull('err', `Couldn't read phone numbers for ${date}: ${(resp && resp.error) || 'no answer from the extension'}`);
+    return;
+  }
+  setPhones(date, resp.phones, new Date().toISOString());
+  savePhones();
+  render();
+  setPull('', `Final check done at ${clock(state.phones.at)}: Phone column filled. Vans unchanged.`);
 }
 
 // ---------- toolbar ----------
@@ -1369,6 +1534,17 @@ $('csvBtn').onclick = () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
 $('printBtn').onclick = () => window.print();
+// Final check: Route, Driver and Phone of the tab shown, to paste somewhere else.
+$('copyPhonesBtn').onclick = async () => {
+  const rows = state.activeTab === SPARE_TAB ? [] : activeRows();
+  const lines = ['CX\tDriver\tPhone', ...rows.map((r) => [r.cx, r.driver, r.phone].map((v) => String(v || '').replace(/[\t\n]/g, ' ')).join('\t'))];
+  try {
+    await navigator.clipboard.writeText(lines.join('\n'));
+    $('copyStatus').textContent = `Copied ${rows.length} phone numbers (CX, Driver, Phone) from the ${state.activeTab} tab.`;
+  } catch (e) {
+    $('copyStatus').textContent = 'Copy failed: ' + e.message;
+  }
+};
 
 // ---------- settings UI ----------
 // The standard rules are DEFAULTS in this file, so a change pushed to the repo reaches
@@ -1418,15 +1594,20 @@ $('relockBtn').onclick = () => {
   $('lockC0').checked = true;
   render();
 };
+// Picking a date never pulls from Cortex: it shows that date's last run (if this computer
+// has one) and waits for "Run".
 function chooseDate(iso) {
   state.dateFromUser = true;
   $('lockC0').checked = true; // a new day always starts locked
+  pullSeq++; // drop the answer of a pull still running for the old date
+  clearFiles();
   setDate(iso);
-  pullCortex(iso);
+  restoreRun(iso);
 }
 $('date').addEventListener('change', () => { if ($('date').value) chooseDate($('date').value); });
 $('today').onclick = () => chooseDate(localISO());
 $('pullBtn').onclick = () => pullCortex($('date').value);
+$('finalBtn').onclick = () => pullPhones($('date').value);
 
 
 // expose for testing
@@ -1435,8 +1616,10 @@ window.BRS = { state, handleFiles, parseCSV, classify, build, render, setDate };
 setDate(localISO());
 loadDrivers();
 if (HAS_EXTENSION()) {
+  // Never runs on its own when the page opens: shows the last run saved on this computer.
   $('pullBtn').classList.remove('hidden');
-  pullCortex($('date').value);
+  $('finalBtn').classList.remove('hidden');
+  restoreRun($('date').value);
 } else {
   $('extNotice').classList.remove('hidden');
   $('manual').open = true;

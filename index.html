@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Build Route Sheet</title>
-<link rel="stylesheet" href="app.css?v=2.9.0">
+<link rel="stylesheet" href="app.css?v=2.10.0">
 </head>
 <body>
 <header>
@@ -13,11 +13,12 @@
     <label for="date">Date</label>
     <input type="date" id="date">
     <button class="secondary" id="today">Today</button>
-    <button id="pullBtn" class="hidden">Pull from Cortex</button>
+    <button id="pullBtn" class="hidden" title="Pull the Routes download and schedule export from Cortex and build the sheet. Only runs when clicked.">Run for today</button>
+    <button id="finalBtn" class="secondary hidden" title="Late in the day: check each route and driver against Cortex and fill in the drivers' phone numbers. Vans are not changed.">📞 Final: phone numbers</button>
   </div>
   <span id="pullStatus" class="pull-status"></span>
   <!-- App version: bump here AND in the ?v= on app.css / app.js above and below (patch 2.1.x = small fix, minor 2.x = new feature, major = big change). The ?v= makes browsers load the new files right away. -->
-  <span class="app-version" title="App version">v2.9.0</span>
+  <span class="app-version" title="App version">v2.10.0</span>
 </header>
 <main>
 
@@ -30,6 +31,7 @@
       <button id="copyBtn">Copy for Google Sheets</button>
       <button class="secondary" id="csvBtn">Download CSV</button>
       <button class="secondary" id="printBtn">Print</button>
+      <button class="secondary hidden" id="copyPhonesBtn" title="Copy CX, Driver and Phone of this tab">Copy phone numbers</button>
       <label class="lock-c0" title="Cycle 0 and AMXL (XL route) van numbers are saved (in the drivers sheet's VAN LOCKS tab, and on this computer) the first time they're planned for a date. Later runs that day (e.g. once Cycle 1 is numbered) keep them and never give them to another route. Untick to plan every van from scratch."><input type="checkbox" id="lockC0" checked> 🔒 Keep C0 + AMXL vans</label>
       <button class="secondary hidden" id="relockBtn" title="Save the vans shown now as today's C0 + AMXL vans, replacing the earlier ones">Lock these as the C0 + AMXL vans</button>
       <span class="status" id="copyStatus"></span>
@@ -128,6 +130,6 @@
 
 </main>
 <script src="vendor/xlsx.full.min.js"></script>
-<script src="app.js?v=2.9.0"></script>
+<script src="app.js?v=2.10.0"></script>
 </body>
 </html>

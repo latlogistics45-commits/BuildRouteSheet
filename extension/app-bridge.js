@@ -1,7 +1,7 @@
 // Build Route Sheet: bridge between the hosted app page and this extension.
 //
 // Runs only on the app's own address (see manifest "content_scripts"). The page posts
-// {source: 'brs-app', type: 'pullCortex', id, date}; this script asks the background worker
+// {source: 'brs-app', type: 'pullCortex', id, date, what}; this script asks the background worker
 // to pull that date from Cortex and posts progress and the result back to the page as
 // {source: 'brs-ext', id, type: 'progress' | 'result', ...}.
 (() => {
@@ -35,6 +35,6 @@
     port.onDisconnect.addListener(() => {
       if (!done) reply({ id: m.id, type: 'result', ok: false, error: 'the extension stopped before finishing; try again' });
     });
-    port.postMessage({ date: m.date });
+    port.postMessage({ date: m.date, what: m.what });
   });
 })();

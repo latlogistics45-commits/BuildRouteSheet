@@ -99,3 +99,6 @@ table.sheet td.van.locked::after { content: " \1F512"; font-size: 9px; font-weig
 table.sheet td.kf.dot:not(.yes) { color: #9b2c2c; font-weight: 700; }
 table.sheet.spare td { padding-right: 16px; }
 .tab.spare-tab { font-style: italic; }
+table.sheet td.phone { white-space: nowrap; font-variant-numeric: tabular-nums; }
+table.sheet td.phone.van-sub { background: #f9d7b5; }
+table.sheet td.phone.van-warn { background: #fbd5d5; }
