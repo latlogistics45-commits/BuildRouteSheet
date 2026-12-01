@@ -203,7 +203,7 @@ async function pageGrab(kind, date) {
 // route-summaries lists, per route, its transporters (driver ids in order; more than one
 // when the route was rescued / split) and, at the top level, each transporter's name and
 // work phone number (there once the driver has signed in).
-async function pagePhones(date) {
+async function pagePhones(kind, date) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   try {
     const forDate = () => (window.__brsRouteSummaries || []).filter((s) => s.url.includes('localDate=' + date)).pop();

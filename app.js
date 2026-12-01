@@ -1485,7 +1485,7 @@ async function restoreRun(date) {
   setPull('', `Showing the ${clock(saved.at)} run for ${date === localISO() ? 'today' : date} (saved on this computer). Click "${$('pullBtn').textContent}" to pull fresh from Cortex.`);
 }
 
-// ---------- Final: phone numbers (needs extension 2.2.0+) ----------
+// ---------- Final: phone numbers (needs extension 2.2.1+) ----------
 const extAtLeast = (want) => {
   const have = String(document.documentElement.dataset.brsExtension || '0').split('.').map(Number);
   const w = want.split('.').map(Number);
@@ -1494,8 +1494,8 @@ const extAtLeast = (want) => {
 };
 async function pullPhones(date) {
   if (!HAS_EXTENSION() || !date) return;
-  if (!extAtLeast('2.2.0')) {
-    setPull('err', `The Final check needs the Chrome extension 2.2.0 or later (this one is ${document.documentElement.dataset.brsExtension}). Reload it in chrome://extensions, then refresh this page.`);
+  if (!extAtLeast('2.2.1')) {
+    setPull('err', `The Final check needs the Chrome extension 2.2.1 or later (this one is ${document.documentElement.dataset.brsExtension}). Reload it in chrome://extensions, then refresh this page.`);
     return;
   }
   if (!state.built || !state.built.size) {
