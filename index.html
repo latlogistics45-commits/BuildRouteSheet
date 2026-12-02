@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Build Route Sheet</title>
-<link rel="stylesheet" href="app.css?v=2.10.1">
+<link rel="stylesheet" href="app.css?v=2.12.0">
 </head>
 <body>
 <header>
@@ -15,32 +15,45 @@
     <button class="secondary" id="today">Today</button>
     <button id="pullBtn" class="hidden" title="Pull the Routes download and schedule export from Cortex and build the sheet. Only runs when clicked.">Run for today</button>
     <button id="finalBtn" class="secondary hidden" title="Late in the day: check each route and driver against Cortex and fill in the drivers' phone numbers. Vans are not changed.">📞 Final: phone numbers</button>
+    <button id="fleetBtn" class="secondary" title="Pull the fleet list from Cortex and show how many vehicles are operational, by type. Read only: the sheet and its vans are not changed.">🚐 Fleet</button>
   </div>
   <span id="pullStatus" class="pull-status"></span>
   <!-- App version: bump here AND in the ?v= on app.css / app.js above and below (patch 2.1.x = small fix, minor 2.x = new feature, major = big change). The ?v= makes browsers load the new files right away. -->
-  <span class="app-version" title="App version">v2.10.1</span>
+  <span class="app-version" title="App version">v2.12.0</span>
 </header>
+<dialog id="fleetDlg" class="fleet-dlg">
+  <div class="fleet-head">
+    <h2>🚐 Operational vehicles (Cortex fleet list)</h2>
+    <button class="secondary" id="fleetRefresh" title="Pull the fleet list from Cortex again">Refresh</button>
+    <button class="secondary" id="fleetClose" title="Close (Esc)">✕</button>
+  </div>
+  <div class="status" id="fleetSource"></div>
+  <div id="fleetBody"></div>
+</dialog>
 <main>
 
   <div id="alerts"></div>
 
   <section class="card output hidden" id="output">
     <div class="totals" id="totals"></div>
+    <div class="lock-bar hidden" id="lockBar">
+      <button id="c0Lock" class="lock-switch on" title="Cycle 0 and AMXL (XL route) vans are saved (in the drivers sheet's VAN LOCKS tab, and on this computer) the first time they're planned for a date. Later runs that day keep them and never give them to another route. Click to unlock and plan them from scratch (nothing is saved until you lock again)."></button>
+      <button id="relockBtn" class="lock-switch relock hidden" title="Save the C0 + AMXL vans shown now as today's, replacing the earlier ones, on every computer">🔒 Lock Cycle 0 + AMXL<small>to the vans shown now</small></button>
+      <button id="c1Lock" class="lock-switch off"></button>
+    </div>
     <div class="tabs" id="tabs"></div>
     <div class="toolbar">
       <button id="copyBtn">Copy for Google Sheets</button>
       <button class="secondary" id="csvBtn">Download CSV</button>
       <button class="secondary" id="printBtn">Print</button>
       <button class="secondary hidden" id="copyPhonesBtn" title="Copy CX, Driver and Phone of this tab">Copy phone numbers</button>
-      <label class="lock-c0" title="Cycle 0 and AMXL (XL route) van numbers are saved (in the drivers sheet's VAN LOCKS tab, and on this computer) the first time they're planned for a date. Later runs that day (e.g. once Cycle 1 is numbered) keep them and never give them to another route. Untick to plan every van from scratch."><input type="checkbox" id="lockC0" checked> 🔒 Keep C0 + AMXL vans</label>
-      <button class="secondary hidden" id="relockBtn" title="Save the vans shown now as today's C0 + AMXL vans, replacing the earlier ones">Lock these as the C0 + AMXL vans</button>
       <span class="status" id="copyStatus"></span>
     </div>
     <div class="legend">
       <span>STC = the van on the route:</span><span class="stc-sv">SV step van</span><span class="stc-xl">SPXL</span><span class="stc-large">SPL</span><span class="stc-cdv">CDV12/14/16</span><span class="stc-other">SPM / SPSM / BT box truck / NR1-3 nursery</span><span>(hover for the route's own service type)</span><span style="background:#fbd5d5"><b>R</b> = rescue / sweep van (last resort only)</span>
       <span style="background:#f9d7b5">Close-name match (check it)</span><span style="background:var(--yellow)"><i>Driver not in DRIVERS list</i></span>
       <span><b style="color:#2b6cb0">300w</b> = winter van (chains)</span><span><b style="color:#9b2c2c">DOT</b> = box truck / step van (DOT regulated)</span><span style="background:#f9d7b5">Van: other size (ran out)</span><span style="background:#fbd5d5">Van: check it (no chains / driver not SV or XL)</span>
-      <span><b>🔒</b> = C0 / AMXL van locked from an earlier run today</span>
+      <span><b>🔒</b> = van locked earlier today (C0 / AMXL, or Cycle 1 once locked)</span>
       <span>◆ = only in the Routes download (no staging / leave lot / packages)</span>
     </div>
     <div class="print-title" id="printTitle"></div>
@@ -118,7 +131,7 @@
       <div class="row" style="margin-top:8px">
         <label for="lockUrl">Van lock script URL</label>
         <input type="text" id="lockUrl" size="50" placeholder="https://script.google.com/macros/s/…/exec">
-        <span>(shares the locked C0 + AMXL vans between computers through the drivers sheet's VAN LOCKS tab; blank = this computer only)</span>
+        <span>(shares the locked C0 + AMXL and Cycle 1 vans between computers through the drivers sheet's VAN LOCKS tab; blank = this computer only)</span>
       </div>
       <div class="row" style="margin-top:8px">
         <button class="secondary" id="saveSettings">Save on this computer</button>
@@ -130,6 +143,6 @@
 
 </main>
 <script src="vendor/xlsx.full.min.js"></script>
-<script src="app.js?v=2.10.1"></script>
+<script src="app.js?v=2.12.0"></script>
 </body>
 </html>

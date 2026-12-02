@@ -26,8 +26,8 @@ chrome.action.onClicked.addListener(async () => {
 
 // app-bridge.js opens a port per pull: {date, what} in; {type:'progress', text} and
 // {type:'result', ok, files | phones | error} out. what = 'phones' only reads the drivers
-// on each route and their work phone numbers (the end-of-day "Final" check); anything else
-// is the normal two-file pull.
+// on each route and their work phone numbers (the end-of-day "Final" check); what = 'fleet'
+// only reads the fleet list (the app's Fleet popup); anything else is the normal two-file pull.
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'pullCortex') return;
   let open = true;
@@ -35,9 +35,12 @@ chrome.runtime.onConnect.addListener((port) => {
   const send = (msg) => { if (open) port.postMessage(msg); };
   port.onMessage.addListener((msg) => {
     const progress = (text) => send({ type: 'progress', text });
-    const job = msg && msg.what === 'phones'
+    const what = msg && msg.what;
+    const job = what === 'phones'
       ? pullPhones(msg.date, progress).then((phones) => ({ type: 'result', ok: true, phones }))
-      : pull(msg && msg.date, progress).then((files) => ({ type: 'result', ok: true, files }));
+      : what === 'fleet'
+        ? pullFleet(msg.date, progress).then((vehicles) => ({ type: 'result', ok: true, vehicles }))
+        : pull(msg && msg.date, progress).then((files) => ({ type: 'result', ok: true, files }));
     job.then(send)
       .catch((e) => send({ type: 'result', ok: false, error: e.message }));
   });
@@ -64,11 +67,18 @@ async function pullPhones(date, progress) {
   return grab('phones', date);
 }
 
+// Fleet popup: just the vehicle list (number, type, operational / grounded). Changes nothing.
+async function pullFleet(date, progress) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date))) throw new Error('bad date ' + date);
+  progress('Reading the fleet list from Cortex…');
+  return (await grab('fleet', date)).vehicles;
+}
+
 async function grab(kind, date) {
   const url = kind !== 'dispatch'
     ? `${CORTEX}operations/execution/dv/routes?selectedDay=${date}&serviceAreaId=${SERVICE_AREA}&brs=1`
     : `${CORTEX}dispatch?serviceAreaId=${SERVICE_AREA}&date=${date}`;
-  const label = kind === 'routes' ? 'Routes download' : kind === 'phones' ? 'Phone numbers' : 'Schedule export';
+  const label = { routes: 'Routes download', phones: 'Phone numbers', fleet: 'Fleet list' }[kind] || 'Schedule export';
   const tab = await chrome.tabs.create({ url, active: false });
   try {
     await waitForLoad(tab.id, 60000);
@@ -79,7 +89,7 @@ async function grab(kind, date) {
     const [res] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       world: 'MAIN',
-      func: kind === 'phones' ? pagePhones : pageGrab,
+      func: kind === 'phones' ? pagePhones : kind === 'fleet' ? pageFleet : pageGrab,
       args: [kind, date],
     });
     const r = res && res.result;
@@ -220,6 +230,32 @@ async function pagePhones(kind, date) {
       route: r.routeCode, ids: (r.transporters || []).map((t) => t.transporterId).filter(Boolean),
     }));
     return { routes, people };
+  } catch (e) {
+    return { error: e.message };
+  }
+}
+
+// Runs inside a Cortex page (page's own JS world). Must be self-contained. The fleet list
+// only needs a logged-in Cortex page to ask from; nothing is clicked or downloaded.
+async function pageFleet() {
+  try {
+    const out = [];
+    let key = null;
+    for (let page = 0; page < 20; page++) {
+      const q = 'vehicleStatuses=ACTIVE,MAINTENANCE,PENDING' + (key ? '&continuationKey=' + encodeURIComponent(key) : '');
+      const res = await fetch('/fleet-management/api/vehicles?' + q, { credentials: 'include' });
+      if (!res.ok) return { error: 'fleet list HTTP ' + res.status };
+      const d = ((await res.json()) || {}).data || {};
+      for (const v of d.vehicles || []) {
+        out.push({
+          id: v.dspVehicleId, status: v.status, operational: v.operationalStatus,
+          serviceType: v.serviceType, make: v.make, model: v.model,
+        });
+      }
+      key = d.continuationKey;
+      if (!key) break;
+    }
+    return { vehicles: out };
   } catch (e) {
     return { error: e.message };
   }

@@ -95,10 +95,31 @@ table.sheet td.van.van-warn { background: #fbd5d5; }
 table.sheet td.van.van-none { background: var(--yellow); }
 table.sheet td.van.locked::after { content: " \1F512"; font-size: 9px; font-weight: 400; }
 @media print { table.sheet td.van.locked::after { content: none; } }
-.lock-c0 { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; font-size: 13px; cursor: pointer; }
 table.sheet td.kf.dot:not(.yes) { color: #9b2c2c; font-weight: 700; }
 table.sheet.spare td { padding-right: 16px; }
 .tab.spare-tab { font-style: italic; }
 table.sheet td.phone { white-space: nowrap; font-variant-numeric: tabular-nums; }
 table.sheet td.phone.van-sub { background: #f9d7b5; }
 table.sheet td.phone.van-warn { background: #fbd5d5; }
+.fleet-dlg { border: none; border-radius: 10px; padding: 16px 20px; max-width: min(1100px, 96vw); max-height: 90vh; box-shadow: 0 10px 40px rgba(0,0,0,.35); }
+.fleet-dlg::backdrop { background: rgba(20,30,50,.45); }
+.fleet-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.fleet-head h2 { font-size: 17px; margin: 0 auto 0 0; color: var(--navy-dark); }
+.fleet-dlg .totals { margin-top: 10px; }
+.fleet-dlg .status { margin: 8px 0; }
+table.sheet.fleet td.fl-vans { white-space: normal; max-width: 560px; line-height: 1.7; }
+table.sheet.fleet tr.fl-total td { border-top: 2px solid var(--navy); background: #f1f4f9; }
+.fl-vans span { display: inline-block; padding: 0 4px; border-radius: 3px; background: #eef1f5; margin: 1px 0; }
+.fl-down, .fl-down span { color: #8a9099; }
+.fl-w { color: #2b6cb0; font-weight: 700; }
+.fl-vans span.fl-r, .fleet-dlg .status .fl-r { background: #fbd5d5; }
+.spinner.dark { border-color: var(--navy); border-top-color: transparent; }
+.lock-bar { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.lock-switch { display: inline-flex; flex-direction: column; align-items: flex-start; padding: 8px 16px; border-radius: 8px; font-size: 17px; font-weight: 600; border: 3px solid; text-align: left; line-height: 1.25; }
+.lock-switch b { font-weight: 800; letter-spacing: .5px; }
+.lock-switch small { font-size: 12px; font-weight: 400; opacity: .9; }
+.lock-switch.on { background: #d9ead3; border-color: #38761d; color: #1e4d0f; }
+.lock-switch.off { background: #fde2e1; border-color: #d93025; color: #8b1a12; }
+.lock-switch.relock { background: #fff; border-color: var(--navy); color: var(--navy); }
+.lock-switch:disabled { opacity: .7; }
+@media print { .lock-bar { display: none !important; } }
