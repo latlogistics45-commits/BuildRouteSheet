@@ -1307,6 +1307,71 @@ const PHONE_COL = ['Phone', 'phone'];
 const visibleCols = () => (phonesFor($('date').value) ? [...COLS, PHONE_COL] : COLS);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
+// ---------- sort ----------
+// Display order of each route tab. Saved on this computer; applies to every tab and to
+// Copy / CSV / Print / Copy phone numbers. Click a header to sort by it, again to reverse.
+const SORT_KEY = 'brs.sort';
+const SORTS = {
+  staging: { label: 'Staging', col: 'staging' },
+  cx: { label: 'Route (CX)', col: 'cx' },
+  leave: { label: 'Leave Lot', col: 'leave' },
+  packages: { label: 'Packages', col: 'packages' },
+  duration: { label: 'Duration', col: 'duration' },
+  van: { label: 'Van', col: 'van' },
+  stc: { label: 'Service type', col: 'stcAbbr' },
+  driver: { label: 'Driver', col: 'driver' },
+};
+state.sort = (() => {
+  try {
+    const s = JSON.parse(localStorage.getItem(SORT_KEY) || 'null');
+    if (s && SORTS[s.by]) return { by: s.by, desc: !!s.desc };
+  } catch (e) { /* default */ }
+  return { by: 'staging', desc: false };
+})();
+function setSort(by, desc) {
+  state.sort = { by, desc };
+  try { localStorage.setItem(SORT_KEY, JSON.stringify(state.sort)); } catch (e) { /* not kept */ }
+  render();
+}
+const natural = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
+// TX1 < TX2 < TX10: prefix, then number.
+const cmpRoute = (a, b) => a._key.pfx.localeCompare(b._key.pfx) || a._key.num - b._key.num || natural(a.cx, b.cx);
+// Each key gives [blank?, value...]; blanks always go last, whichever direction.
+const SORT_VALUE = {
+  staging: (r) => [!r.staging, r.staging || ''],
+  cx: () => [false],
+  leave: (r) => [!r.leave, r.leave ? parseTimeMinutes(r.leave) : 0],
+  packages: (r) => [typeof r.packages !== 'number', +r.packages || 0],
+  duration: (r) => [typeof r.duration !== 'number', +r.duration || 0],
+  van: (r) => [!r.van, r.van ? vanNum(r.van) : 0, String(r.van || '')],
+  stc: (r) => [r._score === 99, r._score, r.stcAbbr || ''],
+  driver: (r) => [!r.driver, r.driver || ''],
+};
+function sortRows(rows) {
+  const { by, desc } = state.sort;
+  const val = SORT_VALUE[by] || SORT_VALUE.staging;
+  const dir = desc ? -1 : 1;
+  return [...rows].sort((a, b) => {
+    const va = val(a), vb = val(b);
+    if (va[0] !== vb[0]) return va[0] ? 1 : -1;
+    for (let i = 1; i < va.length; i++) {
+      const c = typeof va[i] === 'number' ? va[i] - vb[i] : natural(va[i], vb[i]);
+      if (c) return c * dir;
+    }
+    return cmpRoute(a, b) * (by === 'cx' ? dir : 1);
+  });
+}
+function renderSortSel() {
+  const sel = $('sortSel');
+  if (!sel.options.length) {
+    sel.innerHTML = Object.entries(SORTS).map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join('');
+    sel.onchange = () => setSort(sel.value, false);
+    $('sortDir').onclick = () => setSort(state.sort.by, !state.sort.desc);
+  }
+  sel.value = state.sort.by;
+  $('sortDir').textContent = state.sort.desc ? '↓ High → low' : '↑ Low → high';
+}
+
 function render() { renderMain(); renderLockBar(); }
 function renderMain() {
   const msgsEl = $('msgs');
@@ -1380,9 +1445,16 @@ function renderMain() {
     return;
   }
 
-  const rows = cycles.get(state.activeTab);
+  const rows = sortRows(cycles.get(state.activeTab));
   const showPhone = visibleCols().includes(PHONE_COL);
-  let html = '<table class="sheet"><thead><tr>' + visibleCols().map(([h]) => `<th>${esc(h)}</th>`).join('') + '</tr></thead><tbody>';
+  renderSortSel();
+  const sortOf = (k) => Object.keys(SORTS).find((x) => SORTS[x].col === k);
+  let html = '<table class="sheet"><thead><tr>' + visibleCols().map(([h, k]) => {
+    const by = sortOf(k);
+    if (!by) return `<th>${esc(h)}</th>`;
+    const on = state.sort.by === by;
+    return `<th class="sortable${on ? ' sorted' : ''}" data-sort="${by}" title="Sort by ${esc(SORTS[by].label)}${on ? ' (click again to reverse)' : ''}">${esc(h)}${on ? (state.sort.desc ? ' ▼' : ' ▲') : ''}</th>`;
+  }).join('') + '</tr></thead><tbody>';
   for (const r of rows) {
     html += (r.routesOnly ? '<tr class="routes-only" title="Only in the Routes download: not in the schedule export">' : '<tr>') +
       `<td class="c stcab ${r.stcColor}" title="${esc('Route: ' + (r.stc || 'no service type') + (r.van ? ' · Van ' + r.van : ''))}">${esc(r.stcAbbr)}</td>` +
@@ -1403,11 +1475,14 @@ function renderMain() {
   }
   html += '</tbody></table>';
   $('tableWrap').innerHTML = html;
+  $('tableWrap').querySelectorAll('th[data-sort]').forEach((th) => {
+    th.onclick = () => { const by = th.dataset.sort; setSort(by, state.sort.by === by ? !state.sort.desc : false); };
+  });
 }
 
 function activeRows() {
   if (state.activeTab === SPARE_TAB) return state.spareVans || [];
-  return state.built ? state.built.get(state.activeTab) || [] : [];
+  return state.built ? sortRows(state.built.get(state.activeTab) || []) : [];
 }
 function toDelimited(sep, quote) {
   const q = (v) => {

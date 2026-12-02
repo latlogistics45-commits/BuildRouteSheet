@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Build Route Sheet</title>
-<link rel="stylesheet" href="app.css?v=2.12.1">
+<link rel="stylesheet" href="app.css?v=2.13.0">
 </head>
 <body>
 <header>
@@ -19,7 +19,7 @@
   </div>
   <span id="pullStatus" class="pull-status"></span>
   <!-- App version: bump here AND in the ?v= on app.css / app.js above and below (patch 2.1.x = small fix, minor 2.x = new feature, major = big change). The ?v= makes browsers load the new files right away. -->
-  <span class="app-version" title="App version">v2.12.1</span>
+  <span class="app-version" title="App version">v2.13.0</span>
 </header>
 <dialog id="fleetDlg" class="fleet-dlg">
   <div class="fleet-head">
@@ -46,6 +46,10 @@
       <button class="secondary" id="csvBtn">Download CSV</button>
       <button class="secondary" id="printBtn">Print</button>
       <button class="secondary hidden" id="copyPhonesBtn" title="Copy CX, Driver and Phone of this tab">Copy phone numbers</button>
+      <label class="sort-ctl" title="Order of the rows in every tab (also what Copy, CSV, Print and Copy phone numbers use). You can also click a column header.">Sort by
+        <select id="sortSel"></select>
+        <button class="secondary" id="sortDir" type="button"></button>
+      </label>
       <span class="status" id="copyStatus"></span>
     </div>
     <details class="legend" id="legend">
@@ -182,6 +186,6 @@
 
 </main>
 <script src="vendor/xlsx.full.min.js"></script>
-<script src="app.js?v=2.12.1"></script>
+<script src="app.js?v=2.13.0"></script>
 </body>
 </html>

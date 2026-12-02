@@ -44,6 +44,11 @@ button:disabled { opacity: .5; cursor: default; }
 .toolbar { display: flex; gap: 8px; align-items: center; margin: 10px 0; flex-wrap: wrap; }
 table.sheet { border-collapse: collapse; font-size: 13px; background: #fff; }
 table.sheet th { background: var(--navy); color: #fff; font-weight: 700; padding: 6px 10px; border: 1px solid #2c4570; text-align: center; }
+table.sheet th.sortable { cursor: pointer; user-select: none; }
+table.sheet th.sortable:hover { background: #2c4570; }
+table.sheet th.sorted { background: #2b6cb0; }
+.sort-ctl { display: inline-flex; gap: 6px; align-items: center; font-weight: 600; margin-left: 8px; }
+.sort-ctl select { padding: 4px 6px; }
 table.sheet td { border: 1px solid #d0d4d9; padding: 3px 8px; white-space: nowrap; }
 table.sheet td.drv { background: var(--pink); min-width: 150px; }
 table.sheet td.drv.unmatched { background: var(--yellow); font-style: italic; }
