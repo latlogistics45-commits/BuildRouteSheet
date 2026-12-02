@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Build Route Sheet</title>
-<link rel="stylesheet" href="app.css?v=2.12.0">
+<link rel="stylesheet" href="app.css?v=2.12.1">
 </head>
 <body>
 <header>
@@ -19,7 +19,7 @@
   </div>
   <span id="pullStatus" class="pull-status"></span>
   <!-- App version: bump here AND in the ?v= on app.css / app.js above and below (patch 2.1.x = small fix, minor 2.x = new feature, major = big change). The ?v= makes browsers load the new files right away. -->
-  <span class="app-version" title="App version">v2.12.0</span>
+  <span class="app-version" title="App version">v2.12.1</span>
 </header>
 <dialog id="fleetDlg" class="fleet-dlg">
   <div class="fleet-head">
@@ -38,7 +38,6 @@
     <div class="totals" id="totals"></div>
     <div class="lock-bar hidden" id="lockBar">
       <button id="c0Lock" class="lock-switch on" title="Cycle 0 and AMXL (XL route) vans are saved (in the drivers sheet's VAN LOCKS tab, and on this computer) the first time they're planned for a date. Later runs that day keep them and never give them to another route. Click to unlock and plan them from scratch (nothing is saved until you lock again)."></button>
-      <button id="relockBtn" class="lock-switch relock hidden" title="Save the C0 + AMXL vans shown now as today's, replacing the earlier ones, on every computer">🔒 Lock Cycle 0 + AMXL<small>to the vans shown now</small></button>
       <button id="c1Lock" class="lock-switch off"></button>
     </div>
     <div class="tabs" id="tabs"></div>
@@ -49,13 +48,53 @@
       <button class="secondary hidden" id="copyPhonesBtn" title="Copy CX, Driver and Phone of this tab">Copy phone numbers</button>
       <span class="status" id="copyStatus"></span>
     </div>
-    <div class="legend">
-      <span>STC = the van on the route:</span><span class="stc-sv">SV step van</span><span class="stc-xl">SPXL</span><span class="stc-large">SPL</span><span class="stc-cdv">CDV12/14/16</span><span class="stc-other">SPM / SPSM / BT box truck / NR1-3 nursery</span><span>(hover for the route's own service type)</span><span style="background:#fbd5d5"><b>R</b> = rescue / sweep van (last resort only)</span>
-      <span style="background:#f9d7b5">Close-name match (check it)</span><span style="background:var(--yellow)"><i>Driver not in DRIVERS list</i></span>
-      <span><b style="color:#2b6cb0">300w</b> = winter van (chains)</span><span><b style="color:#9b2c2c">DOT</b> = box truck / step van (DOT regulated)</span><span style="background:#f9d7b5">Van: other size (ran out)</span><span style="background:#fbd5d5">Van: check it (no chains / driver not SV or XL)</span>
-      <span><b>🔒</b> = van locked earlier today (C0 / AMXL, or Cycle 1 once locked)</span>
-      <span>◆ = only in the Routes download (no staging / leave lot / packages)</span>
-    </div>
+    <details class="legend" id="legend">
+      <summary>📖 Legend <span>— what the colors and symbols mean</span></summary>
+      <div class="legend-grid">
+        <div>
+          <h4>STC (the van on the route)</h4>
+          <ul>
+            <li><span class="key stc-sv">SV</span> Step van</li>
+            <li><span class="key stc-xl">SPXL</span> Extra large van</li>
+            <li><span class="key stc-large">SPL</span> Large van</li>
+            <li><span class="key stc-cdv">CDV12/14/16</span> Custom delivery van</li>
+            <li><span class="key stc-other">SPM / SPSM</span> Medium / small van</li>
+            <li><span class="key stc-other">BT</span> Box truck (AMXL)</li>
+            <li><span class="key stc-other">NR1-3</span> Nursery route</li>
+            <li class="note">Hover an STC cell to see the route's own service type.</li>
+          </ul>
+        </div>
+        <div>
+          <h4>Van column</h4>
+          <ul>
+            <li><span class="key"><b style="color:#2b6cb0">300w</b></span> Winter van (chains)</li>
+            <li><span class="key">🔒</span> Locked earlier today (C0 / AMXL, or Cycle 1 once locked)</li>
+            <li><span class="key" style="background:#f9d7b5">orange</span> Other size (the right size ran out)</li>
+            <li><span class="key" style="background:#fbd5d5">red</span> Check it: no chains on a winter route, or driver not SV / XL qualified</li>
+            <li><span class="key" style="background:var(--yellow)">yellow</span> No van assigned</li>
+            <li><span class="key" style="background:#fbd5d5"><b>R</b></span> Rescue / sweep van (last resort only)</li>
+          </ul>
+        </div>
+        <div>
+          <h4>Driver column</h4>
+          <ul>
+            <li><span class="key" style="background:var(--pink)">pink</span> Matched to the DRIVERS list</li>
+            <li><span class="key" style="background:#f9d7b5">orange</span> Close-name match (check it)</li>
+            <li><span class="key" style="background:var(--yellow)"><i>yellow</i></span> Driver not in the DRIVERS list</li>
+          </ul>
+          <h4>Special column</h4>
+          <ul>
+            <li><span class="key">❄</span> Winter area (chains / winter gear)</li>
+            <li><span class="key">🛣️</span> Long distance from the station</li>
+            <li><span class="key"><b style="color:#9b2c2c">DOT</b></span> Box truck / step van (DOT regulated)</li>
+          </ul>
+          <h4>Other</h4>
+          <ul>
+            <li><span class="key">◆</span> Only in the Routes download (no staging / leave lot / packages)</li>
+          </ul>
+        </div>
+      </div>
+    </details>
     <div class="print-title" id="printTitle"></div>
     <div id="tableWrap" class="table-wrap"></div>
   </section>
@@ -143,6 +182,6 @@
 
 </main>
 <script src="vendor/xlsx.full.min.js"></script>
-<script src="app.js?v=2.12.0"></script>
+<script src="app.js?v=2.12.1"></script>
 </body>
 </html>

@@ -961,7 +961,6 @@ function renderLockBar() {
       ? `🔒 Cycle 0 + AMXL <b>LOCKED</b><small>since ${esc(lockTime(c0))} — click to unlock and plan from scratch</small>`
       : '🔒 Cycle 0 + AMXL <b>LOCKED</b><small>locks on its own on this run</small>';
   }
-  $('relockBtn').classList.toggle('hidden', state.keepC0 || !state.vehicles);
   const c1Rows = rows.filter(c1Kind);
   const blocked = c1LockBlocked();
   if (c1) {
@@ -998,7 +997,7 @@ function assignVehicles(rows) {
   }
   if (!keep && c0Of(cur)) {
     msgs.push(['alert', `<b>🔓 C0 + AMXL vans planned from scratch</b>: they may not match what C0 and AMXL drivers already have (locked at ${esc(lockTime(c0Of(cur)))}). ` +
-      'Nothing is saved: click <i>Cycle 0 + AMXL UNLOCKED</i> to go back to the locked vans, or <i>Lock Cycle 0 + AMXL to these vans</i> to replace them.']);
+      'Nothing is saved. Click <i>Cycle 0 + AMXL UNLOCKED</i> to go back to the locked vans' + (state.vehicles ? ', or use these new vans instead: <button class="banner-btn" data-act="relock">🔒 Lock these new C0 + AMXL vans</button>' : '.')]);
   }
   if (!state.vehicles && lockedVans.size) {
     // No fleet list this time, but the locked vans are still known.
@@ -1666,14 +1665,15 @@ $('resetSettings').onclick = () => {
 };
 $('reloadDrivers').onclick = loadDrivers;
 // Cycle 0 + AMXL switch: unlocking only changes this screen (nothing saved) until
-// "Lock Cycle 0 + AMXL to these vans"; clicking it again goes back to the locked vans.
+// "Lock these new C0 + AMXL vans" (a button in the red unlocked banner); clicking it again
+// goes back to the locked vans.
 $('c0Lock').onclick = () => { state.keepC0 = !state.keepC0; render(); };
-$('relockBtn').onclick = () => {
-  if (!state.built) return;
+$('alerts').addEventListener('click', (e) => {
+  if (!e.target.closest('[data-act="relock"]') || !state.built) return;
   saveC0Lock([...state.built.values()].flat(), true);
   state.keepC0 = true;
   render();
-};
+});
 // Cycle 1 switch: locking saves the Cycle 1 vans shown now for every computer; unlocking
 // removes them for every computer, and Cycle 1 is planned from scratch again.
 $('c1Lock').onclick = () => {
@@ -1792,3 +1792,7 @@ if (HAS_EXTENSION()) {
   $('extNotice').classList.remove('hidden');
   $('manual').open = true;
 }
+
+// Legend: open or closed as it was last left on this computer.
+$('legend').open = localStorage.getItem('brs.legendOpen') === '1';
+$('legend').addEventListener('toggle', () => localStorage.setItem('brs.legendOpen', $('legend').open ? '1' : '0'));

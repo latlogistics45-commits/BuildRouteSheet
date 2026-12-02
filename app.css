@@ -55,8 +55,6 @@ table.sheet td.stcab { font-weight: 700; min-width: 52px; white-space: nowrap; }
 .stc-sv { background: var(--orange); }
 .stc-other { background: var(--purple); }
 .stc-large { background: #fff59d; }
-.legend { font-size: 12px; color: var(--muted); }
-.legend span { display: inline-block; padding: 1px 6px; border-radius: 3px; margin-right: 6px; }
 .hidden { display: none !important; }
 details summary { cursor: pointer; font-weight: 500; }
 @media print {
@@ -120,6 +118,19 @@ table.sheet.fleet tr.fl-total td { border-top: 2px solid var(--navy); background
 .lock-switch small { font-size: 12px; font-weight: 400; opacity: .9; }
 .lock-switch.on { background: #d9ead3; border-color: #38761d; color: #1e4d0f; }
 .lock-switch.off { background: #fde2e1; border-color: #d93025; color: #8b1a12; }
-.lock-switch.relock { background: #fff; border-color: var(--navy); color: var(--navy); }
 .lock-switch:disabled { opacity: .7; }
 @media print { .lock-bar { display: none !important; } }
+.legend { margin: 6px 0 4px; font-size: 13px; }
+.legend summary { display: inline-block; list-style: none; padding: 5px 12px; border: 1px solid var(--navy); border-radius: 4px; color: var(--navy); background: #fff; font-weight: 600; user-select: none; }
+.legend summary::-webkit-details-marker { display: none; }
+.legend summary span { font-weight: 400; color: var(--muted); }
+.legend[open] summary { background: var(--navy); color: #fff; }
+.legend[open] summary span { color: #dfe6f2; }
+.legend-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 6px 24px; margin-top: 8px; padding: 10px 14px; background: #f8f9fb; border: 1px solid var(--border); border-radius: 8px; }
+.legend h4 { margin: 6px 0 4px; font-size: 13px; color: var(--navy-dark); border-bottom: 1px solid var(--border); padding-bottom: 2px; }
+.legend ul { list-style: none; margin: 0 0 6px; padding: 0; }
+.legend li { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
+.legend li.note { color: var(--muted); font-style: italic; font-size: 12px; }
+.legend .key { flex: none; min-width: 84px; text-align: center; padding: 1px 6px; border-radius: 3px; border: 1px solid #d0d4d9; font-weight: 700; font-size: 12px; }
+:where(.legend .key) { background: #fff; }
+.banner-btn { font-size: 18px; padding: 6px 14px; margin-left: 6px; background: var(--navy); color: #fff; border-radius: 6px; vertical-align: middle; }
