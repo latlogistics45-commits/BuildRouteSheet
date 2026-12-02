@@ -1372,24 +1372,49 @@ function renderSortSel() {
   $('sortDir').textContent = state.sort.desc ? '↓ High → low' : '↑ Low → high';
 }
 
+// Banners at the top can be ticked as read: a ticked banner folds down to its first line
+// (click it to peek). Kept per date on this computer; if a banner's text changes (e.g. another
+// route is added to it) it counts as new and shows in full again.
+const ACK_KEY = 'brs.acks';
+const ackKey = (html) => {
+  const t = html.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+  let h = 5381;
+  for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+};
+const readAcks = () => { try { return JSON.parse(localStorage.getItem(ACK_KEY) || '{}') || {}; } catch (e) { return {}; } };
+const isAcked = (date, key) => (readAcks()[date] || []).includes(key);
+function setAck(date, key, on) {
+  const all = readAcks();
+  const list = new Set(all[date] || []);
+  if (on) list.add(key); else list.delete(key);
+  all[date] = [...list];
+  for (const d of Object.keys(all).sort().slice(0, -14)) delete all[d]; // keep the last 14 dates
+  try { localStorage.setItem(ACK_KEY, JSON.stringify(all)); } catch (e) { /* not kept */ }
+}
+
 function render() { renderMain(); renderLockBar(); }
 function renderMain() {
   const msgsEl = $('msgs');
   msgsEl.innerHTML = '';
   const alertsEl = $('alerts');
   alertsEl.innerHTML = '';
+  const sel = $('date').value;
   const add = (cls, text) => {
     if (cls === 'alert' || cls === 'kf') { // banners at the top; text is pre-escaped HTML
+      const key = ackKey(text);
+      const acked = isAcked(sel, key);
       const div = document.createElement('div');
-      div.className = cls === 'kf' ? 'alert kf-banner' : 'alert';
-      div.innerHTML = text;
+      div.className = (cls === 'kf' ? 'alert kf-banner' : 'alert') + (acked ? ' acked' : '');
+      div.dataset.ack = key;
+      div.innerHTML = `<input type="checkbox" class="ack-box" title="Read: tick to fold this away (untick to show it in full again)"${acked ? ' checked' : ''}>` +
+        `<div class="alert-body">${text}</div>`;
       alertsEl.appendChild(div);
       return;
     }
     const li = document.createElement('li'); li.className = cls; li.textContent = text; msgsEl.appendChild(li);
   };
 
-  const sel = $('date').value;
   if (state.schedule && state.schedule.date && sel && state.schedule.date !== sel) {
     add('alert', `<b>⚠ Wrong date:</b> the schedule export is for ${esc(state.schedule.date)}, but the selected date is ${esc(sel)}.`);
   }
@@ -1686,13 +1711,14 @@ $('csvBtn').onclick = () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
 $('printBtn').onclick = () => window.print();
-// Final check: Route, Driver and Phone of the tab shown, to paste somewhere else.
+// Final check: only the Phone column of the tab shown, one line per row in the order on
+// screen (a blank line where a route has no number), so it pastes straight down one column.
 $('copyPhonesBtn').onclick = async () => {
   const rows = state.activeTab === SPARE_TAB ? [] : activeRows();
-  const lines = ['CX\tDriver\tPhone', ...rows.map((r) => [r.cx, r.driver, r.phone].map((v) => String(v || '').replace(/[\t\n]/g, ' ')).join('\t'))];
+  const lines = rows.map((r) => String(r.phone || '').replace(/[\t\n]/g, ' '));
   try {
     await navigator.clipboard.writeText(lines.join('\n'));
-    $('copyStatus').textContent = `Copied ${rows.length} phone numbers (CX, Driver, Phone) from the ${state.activeTab} tab.`;
+    $('copyStatus').textContent = `Copied the Phone column of the ${state.activeTab} tab (${rows.length} rows, top to bottom as shown). Click the first phone cell in your sheet and paste.`;
   } catch (e) {
     $('copyStatus').textContent = 'Copy failed: ' + e.message;
   }
@@ -1743,7 +1769,17 @@ $('reloadDrivers').onclick = loadDrivers;
 // "Lock these new C0 + AMXL vans" (a button in the red unlocked banner); clicking it again
 // goes back to the locked vans.
 $('c0Lock').onclick = () => { state.keepC0 = !state.keepC0; render(); };
+$('alerts').addEventListener('change', (e) => {
+  const box = e.target.closest('.ack-box');
+  if (!box) return;
+  const div = box.closest('.alert');
+  setAck($('date').value, div.dataset.ack, box.checked);
+  div.classList.toggle('acked', box.checked);
+  div.classList.remove('peek');
+});
 $('alerts').addEventListener('click', (e) => {
+  const body = e.target.closest('.acked .alert-body');
+  if (body && !e.target.closest('button')) { body.parentElement.classList.toggle('peek'); return; }
   if (!e.target.closest('[data-act="relock"]') || !state.built) return;
   saveC0Lock([...state.built.values()].flat(), true);
   state.keepC0 = true;
