@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Build Route Sheet</title>
-<link rel="stylesheet" href="app.css?v=2.14.0">
+<link rel="stylesheet" href="app.css?v=2.15.0">
 </head>
 <body>
 <header>
@@ -19,7 +19,7 @@
   </div>
   <span id="pullStatus" class="pull-status"></span>
   <!-- App version: bump here AND in the ?v= on app.css / app.js above and below (patch 2.1.x = small fix, minor 2.x = new feature, major = big change). The ?v= makes browsers load the new files right away. -->
-  <span class="app-version" title="App version">v2.14.0</span>
+  <span class="app-version" title="App version">v2.15.0</span>
 </header>
 <dialog id="fleetDlg" class="fleet-dlg">
   <div class="fleet-head">
@@ -177,6 +177,11 @@
         <span>(shares the locked C0 + AMXL and Cycle 1 vans between computers through the drivers sheet's VAN LOCKS tab; blank = this computer only)</span>
       </div>
       <div class="row" style="margin-top:8px">
+        <label for="shareKey">Shared run password</label>
+        <input type="password" id="shareKey" size="20" autocomplete="off">
+        <span>(the RUN_PASSWORD set in the drivers sheet's script: each run and Final phone check is then shared with every computer through its SHARED RUNS tab; blank = this computer only)</span>
+      </div>
+      <div class="row" style="margin-top:8px">
         <button class="secondary" id="saveSettings">Save on this computer</button>
         <button class="secondary" id="resetSettings">Reset to standard</button>
         <span class="status" id="settingsStatus"></span>
@@ -186,6 +191,6 @@
 
 </main>
 <script src="vendor/xlsx.full.min.js"></script>
-<script src="app.js?v=2.14.0"></script>
+<script src="app.js?v=2.15.0"></script>
 </body>
 </html>

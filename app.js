@@ -24,6 +24,9 @@ const DEFAULTS = {
   // Web app URL of apps-script/VanLocks.gs in the drivers sheet: where the locked C0 + AMXL
   // vans are shared between computers. Blank = each computer keeps its own.
   lockUrl: 'https://script.google.com/macros/s/AKfycbxqh_AwY8H6sTV0UDOhkzW5A6SASlJDCac1GBwnV6IjSuJomH4z7u-xuOWUm-hVmppk1A/exec',
+  // Password for shared runs (RUN_PASSWORD in the script). Never put it here: this file is
+  // public. Each computer types it in Settings; blank = runs stay on this computer.
+  shareKey: '',
 };
 const KLAMATH_FALLS = { lat: 42.2249, lon: -121.7817 };
 // WOR1 station / stop 1 pickup: 601 Federal Way, Central Point, OR (approximate, ~1 mi).
@@ -717,11 +720,12 @@ function applyPhones(rows) {
   return msgs;
 }
 const DSP_INIT_RE = /dsp[\s_-]*initiated/i;
+const phonesList = (p) => [...p.routes].map(([route, list]) => ({ route, list }));
 function savePhones() {
   try {
     const all = JSON.parse(localStorage.getItem(PHONES_KEY) || '{}') || {};
     const p = state.phones;
-    all[p.date] = { at: p.at, routes: [...p.routes].map(([route, list]) => ({ route, list })) };
+    all[p.date] = { at: p.at, routes: phonesList(p) };
     const cutoff = localISO(new Date(Date.now() - 3 * 86400000));
     for (const d of Object.keys(all)) if (d < cutoff) delete all[d];
     localStorage.setItem(PHONES_KEY, JSON.stringify(all));
@@ -1620,7 +1624,11 @@ async function pullCortex(date) {
   const at = new Date().toISOString();
   saveRun(date, resp.files, at);
   await useFiles(resp.files);
-  setPull('', `Pulled ${date} from Cortex at ${clock(at)}.`);
+  const done = `Pulled ${date} from Cortex at ${clock(at)}.`;
+  setPull('', done);
+  if (!shareOn()) return;
+  const err = await shareRun(date, 'run', at, { files: resp.files });
+  if (my === pullSeq) setPull(err ? 'err' : '', err ? `${done} Couldn't share it with other computers: ${err}` : `${done} Shared with other computers.`);
 }
 const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 async function useFiles(files) {
@@ -1649,17 +1657,81 @@ function saveRun(date, files, at) {
     try { localStorage.setItem(RUN_KEY, JSON.stringify({ [date]: { at, files } })); } catch (e2) { /* not kept */ }
   }
 }
+// Shows the date's last run: this computer's copy right away, then the shared one from the
+// drivers sheet if it's newer (a run, or a Final phone check, done on another computer).
+// Reading the shared copy never asks Cortex.
 async function restoreRun(date) {
   restorePhones(date);
   let saved = null;
   try { saved = (JSON.parse(localStorage.getItem(RUN_KEY) || '{}') || {})[date]; } catch (e) { /* ignore */ }
-  if (!saved || !HAS_EXTENSION()) {
-    render();
-    if (HAS_EXTENSION()) setPull('', `Not run yet for ${date === localISO() ? 'today' : date}. Click "${$('pullBtn').textContent}" to pull it from Cortex.`);
+  if (!HAS_EXTENSION()) { render(); return; }
+  const my = pullSeq;
+  const day = date === localISO() ? 'today' : date;
+  const fresh = `Click "${$('pullBtn').textContent}" to pull fresh from Cortex.`;
+  const notRun = `Not run yet for ${day}. Click "${$('pullBtn').textContent}" to pull it from Cortex.`;
+  const mine = saved ? `Showing the ${clock(saved.at)} run for ${day} (saved on this computer). ${fresh}` : notRun;
+  if (saved) await useFiles(saved.files); else render();
+  if (!shareOn()) {
+    setPull('', mine + (saved || !sharedOn() ? '' : ' (To see runs from other computers, enter the shared run password in Settings.)'));
     return;
   }
-  await useFiles(saved.files);
-  setPull('', `Showing the ${clock(saved.at)} run for ${date === localISO() ? 'today' : date} (saved on this computer). Click "${$('pullBtn').textContent}" to pull fresh from Cortex.`);
+  setPull('busy', `${mine} Checking the drivers sheet for a newer run…`);
+  let run, ph;
+  try {
+    [run, ph] = await Promise.all([fetchShared(date, 'run'), fetchShared(date, 'phones')]);
+  } catch (e) {
+    if (my === pullSeq) setPull('err', `${mine} Couldn't read shared runs from the drivers sheet: ${e.message || e}`);
+    return;
+  }
+  if (my !== pullSeq) return; // another date was picked, or Run was clicked, meanwhile
+  const localPh = phonesFor(date);
+  // This computer has a newer copy than the sheet (e.g. run before sharing was set up):
+  // share it now, so the other computers get it too.
+  if (saved && (!run || saved.at > run.at)) shareRun(date, 'run', saved.at, { files: saved.files });
+  if (localPh && (!ph || localPh.at > ph.at)) shareRun(date, 'phones', localPh.at, { routes: phonesList(localPh) });
+  const newPhones = !!(ph && ph.routes && (!localPh || ph.at > localPh.at));
+  if (newPhones) {
+    state.phones = { date, at: ph.at, routes: new Map(ph.routes.map((x) => [x.route, x.list])) };
+    savePhones();
+  }
+  if (run && run.files && (!saved || run.at > saved.at)) {
+    saveRun(date, run.files, run.at);
+    await useFiles(run.files);
+    if (my !== pullSeq) return;
+    setPull('', `Showing the ${clock(run.at)} run for ${day} (from another computer, through the drivers sheet). ${fresh}`);
+    return;
+  }
+  if (newPhones) render();
+  setPull('', mine + (newPhones ? ` Phone numbers from the ${clock(ph.at)} Final check on another computer.` : ''));
+}
+
+// ---------- shared runs: the drivers sheet's SHARED RUNS tab (VanLocks.gs version 3) ----------
+// Every run and Final phone check is also saved there, so any computer shows the same sheet
+// and phone numbers. Drivers' names and phones are in it, so it needs the password set in the
+// script (Settings > Shared run password); the script URL alone is public.
+const shareOn = () => sharedOn() && !!String(settings.shareKey || '').trim();
+async function shareCall(body) {
+  const res = await fetch(settings.lockUrl.trim(), {
+    method: 'POST', // text/plain body: no CORS preflight, which Apps Script can't answer
+    body: JSON.stringify({ ...body, key: String(settings.shareKey).trim() }),
+  });
+  const j = await res.json();
+  if (!(j.v >= 3)) throw new Error('the script in the drivers sheet needs updating first (apps-script/VanLocks.gs version 3)');
+  if (!j.ok) throw new Error(j.error || 'script error');
+  return j;
+}
+// Saves one date's run ({ files }) or phone check ({ routes }); '' = saved, else the error.
+async function shareRun(date, kind, at, obj) {
+  try {
+    await shareCall({ run: 'put', date, kind, at, data: JSON.stringify(obj) });
+    return '';
+  } catch (e) {
+    return e.message || String(e);
+  }
+}
+async function fetchShared(date, kind) {
+  const j = await shareCall({ run: 'get', date, kind });
+  return j.data ? { ...JSON.parse(j.data), at: j.at } : null;
 }
 
 // ---------- Final: phone numbers (needs extension 2.2.1+) ----------
@@ -1690,7 +1762,11 @@ async function pullPhones(date) {
   setPhones(date, resp.phones, new Date().toISOString());
   savePhones();
   render();
-  setPull('', `Final check done at ${clock(state.phones.at)}: Phone column filled. Vans unchanged.`);
+  const done = `Final check done at ${clock(state.phones.at)}: Phone column filled. Vans unchanged.`;
+  setPull('', done);
+  if (!shareOn()) return;
+  const err = await shareRun(date, 'phones', state.phones.at, { routes: phonesList(state.phones) });
+  if (my === pullSeq) setPull(err ? 'err' : '', err ? `${done} Couldn't share the phone numbers with other computers: ${err}` : `${done} Shared with other computers.`);
 }
 
 // ---------- toolbar ----------
@@ -1731,7 +1807,7 @@ function showSettings() {
   const changed = [];
   for (const k of Object.keys(DEFAULTS)) {
     $(k).value = settings[k];
-    const differs = String(settings[k]) !== String(DEFAULTS[k]);
+    const differs = k !== 'shareKey' && String(settings[k]) !== String(DEFAULTS[k]);
     $(k).classList.toggle('changed', differs);
     $(k).title = differs ? `Standard value: ${DEFAULTS[k]}` : '';
     if (differs) changed.push(k);
@@ -1756,10 +1832,13 @@ $('saveSettings').onclick = () => {
   showSettings();
   loadSharedLock(lockDate());
   loadDrivers();
+  if (shareOn() && $('date').value) restoreRun($('date').value); // look for a shared run now
 };
+// Reset keeps the shared run password (it's not one of the standard settings).
 $('resetSettings').onclick = () => {
-  Object.assign(settings, DEFAULTS);
-  localStorage.removeItem('brs.settings');
+  const key = settings.shareKey;
+  Object.assign(settings, DEFAULTS, { shareKey: key });
+  saveSettings();
   showSettings();
   loadSharedLock(lockDate());
   loadDrivers();
