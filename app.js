@@ -641,7 +641,6 @@ function build() {
   }));
   for (const [label, rows] of ordered) for (const r of rows) r._tab = label;
   if (routes || sched) msgs.push(...assignVehicles([...ordered.values()].flat()));
-  msgs.push(...applyPhones([...ordered.values()].flat()));
   return { msgs, cycles: ordered, pending, dspInit };
 }
 
@@ -688,50 +687,6 @@ function mainDriver(cx, list) {
     return { t: list[0], how: 'nomatch', sheet: row.driver };
   }
   return { t: list[0], how: 'first' };
-}
-function applyPhones(rows) {
-  const ph = phonesFor($('date').value);
-  for (const r of rows) { r.phone = ''; r.phoneFlag = ''; r.phoneNote = ''; }
-  if (!ph) return [];
-  const msgs = [], diff = [], gone = [], noPhone = [];
-  for (const r of rows) {
-    const list = ph.routes.get(r.cx);
-    if (!list || !list.length) {
-      r.phoneFlag = 'warn';
-      r.phoneNote = 'This route is not in Cortex any more (or has no driver)';
-      gone.push(r.cx);
-      continue;
-    }
-    const same = sheetDriverTest(r);
-    const mine = list.filter(same);
-    const others = list.filter((t) => !same(t));
-    const shown = mine.length ? mine : list.slice(0, 1);
-    r.phone = shown.map((t) => t.phone || '?').join(' / ');
-    const notes = shown.map((t) => `${t.name}: ${t.phone || 'no phone in Cortex yet'}`);
-    if (!mine.length) {
-      r.phoneFlag = 'warn';
-      const cx = list.map((t) => preferredName(t.name, '').name || t.name).join(' / ');
-      notes.unshift(`Cortex has ${cx} on this route, not ${r.driver || 'the driver on the sheet'}`);
-      diff.push(`${r.cx}: sheet ${r.driver || '(none)'} → Cortex ${cx}`);
-    } else if (others.length) {
-      notes.push(`Also on this route (rescue / split): ${others.map((t) => `${t.name} ${t.phone || ''}`.trim()).join(', ')}`);
-    }
-    if (shown.some((t) => !t.phone)) {
-      if (!r.phoneFlag) r.phoneFlag = 'sub';
-      noPhone.push(r.cx);
-    }
-    r.phoneNote = notes.join(' · ');
-  }
-  const onSheet = new Set(rows.map((r) => r.cx));
-  const extra = [...ph.routes.keys()].filter((c) => !onSheet.has(c) && !DSP_INIT_RE.test(c));
-  const withPhone = rows.filter((r) => r.phone && !/\?/.test(r.phone)).length;
-  const t = new Date(ph.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  msgs.push(['', `📞 Final check from Cortex at ${t}: ${withPhone} of ${rows.length} routes have a phone number (hover a number to see the driver it belongs to). Vans were not changed.`]);
-  if (diff.length) msgs.push(['alert', `<b>📞 Driver on the sheet doesn't match Cortex</b> (the phone shown is Cortex's driver; check the route): <span class="routes">${diff.map(esc).join('; ')}</span>`]);
-  if (gone.length) msgs.push(['alert', `<b>📞 On the sheet but not in Cortex now</b> (no phone): <span class="routes">${gone.map(esc).join(', ')}</span>`]);
-  if (extra.length) msgs.push(['warn', `In Cortex now but not on the sheet (run the sheet again to add them): ${extra.join(', ')}`]);
-  if (noPhone.length) msgs.push(['warn', `No phone number in Cortex yet (driver not signed in?): ${noPhone.join(', ')}`]);
-  return msgs;
 }
 const DSP_INIT_RE = /dsp[\s_-]*initiated/i;
 const phonesList = (p) => [...p.routes].map(([route, list]) => ({ route, list }));
@@ -1321,9 +1276,6 @@ const COLS = [
 const SPARE_TAB = 'Extra vans';
 const SPARE_KEYS = { stcAbbr: 'stc', van: 'van', kf: 'special' };
 const SPARE_COLS = COLS.map(([h, k]) => [h, SPARE_KEYS[k] || '']);
-// The Phone column only shows once the Final check has been run for the date.
-const PHONE_COL = ['Phone', 'phone'];
-const visibleCols = () => (phonesFor($('date').value) ? [...COLS, PHONE_COL] : COLS);
 // Phone numbers tab (after the Final check): every route in Cortex at that moment, whether or
 // not it's on the sheet, with its driver's phone. Click the CX header to reverse the order.
 const PHONE_TAB = 'Phone numbers';
@@ -1517,7 +1469,6 @@ function renderMain() {
     return;
   }
   $('output').classList.remove('hidden');
-  $('copyPhonesBtn').classList.toggle('hidden', !phonesFor(sel));
   const spare = state.spareVans;
   const hasPhones = !!phonesFor(sel);
   if (!cycles.has(state.activeTab) && !(state.activeTab === SPARE_TAB && spare) && !(state.activeTab === PHONE_TAB && hasPhones)) state.activeTab = cycles.keys().next().value;
@@ -1587,10 +1538,9 @@ function renderMain() {
   }
 
   const rows = sortRows(cycles.get(state.activeTab));
-  const showPhone = visibleCols().includes(PHONE_COL);
   renderSortSel();
   const sortOf = (k) => Object.keys(SORTS).find((x) => SORTS[x].col === k);
-  let html = '<table class="sheet"><thead><tr>' + visibleCols().map(([h, k]) => {
+  let html = '<table class="sheet"><thead><tr>' + COLS.map(([h, k]) => {
     const by = sortOf(k);
     if (!by) return `<th>${esc(h)}</th>`;
     const on = state.sort.by === by;
@@ -1611,7 +1561,6 @@ function renderMain() {
         r.farMiles != null ? `${Math.round(r.farMiles)} mi from the station (about ${r.estMiles} mi for the day, estimated)` : '',
         r.dot ? 'DOT regulated vehicle (box truck / step van)' : '',
       ].filter(Boolean).join(' · '))}"` : ''}>${esc(r.kf)}</td>` +
-      (showPhone ? `<td class="phone${r.phoneFlag ? ' van-' + r.phoneFlag : ''}"${r.phoneNote ? ` title="${esc(r.phoneNote)}"` : ''}>${esc(r.phone)}</td>` : '') +
       '</tr>';
   }
   html += '</tbody></table>';
@@ -1631,7 +1580,7 @@ function toDelimited(sep, quote) {
     v = String(v);
     return quote && /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v.replace(/[\t\n]/g, ' ');
   };
-  const cols = state.activeTab === SPARE_TAB ? SPARE_COLS : state.activeTab === PHONE_TAB ? PHONE_TAB_COLS : visibleCols();
+  const cols = state.activeTab === SPARE_TAB ? SPARE_COLS : state.activeTab === PHONE_TAB ? PHONE_TAB_COLS : COLS;
   const lines = [cols.map(([h]) => q(h)).join(sep)];
   for (const r of activeRows()) lines.push(cols.map(([, k]) => q(k && r[k] != null ? r[k] : '')).join(sep));
   return lines.join('\n');
@@ -1861,7 +1810,7 @@ async function pullPhones(date) {
     return;
   }
   if (!state.built || !state.built.size) {
-    setPull('err', `Run the sheet for ${date === localISO() ? 'today' : date} first; the Final check fills in its Phone column.`);
+    setPull('err', `Run the sheet for ${date === localISO() ? 'today' : date} first; the Final check matches its drivers.`);
     return;
   }
   const my = ++pullSeq;
@@ -1876,7 +1825,7 @@ async function pullPhones(date) {
   savePhones();
   state.activeTab = PHONE_TAB;
   render();
-  const done = `Final check done at ${clock(state.phones.at)}: Phone numbers tab and Phone column filled. Vans unchanged.`;
+  const done = `Final check done at ${clock(state.phones.at)}: Phone numbers tab filled. Vans unchanged.`;
   setPull('', done);
   if (!shareOn()) return;
   const err = await shareRun(date, 'phones', state.phones.at, { routes: phonesList(state.phones) });
@@ -1901,18 +1850,6 @@ $('csvBtn').onclick = () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
 $('printBtn').onclick = () => window.print();
-// Final check: only the Phone column of the tab shown, one line per row in the order on
-// screen (a blank line where a route has no number), so it pastes straight down one column.
-$('copyPhonesBtn').onclick = async () => {
-  const rows = state.activeTab === SPARE_TAB ? [] : activeRows();
-  const lines = rows.map((r) => String(r.phone || '').replace(/[\t\n]/g, ' '));
-  try {
-    await navigator.clipboard.writeText(lines.join('\n'));
-    $('copyStatus').textContent = `Copied the Phone column of the ${state.activeTab} tab (${rows.length} rows, top to bottom as shown). Click the first phone cell in your sheet and paste.`;
-  } catch (e) {
-    $('copyStatus').textContent = 'Copy failed: ' + e.message;
-  }
-};
 
 // ---------- settings UI ----------
 // The standard rules are DEFAULTS in this file, so a change pushed to the repo reaches
