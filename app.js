@@ -669,6 +669,26 @@ function setPhones(date, raw, at) {
   }
   state.phones = { date, at, routes };
 }
+// The sheet's driver (from the Dispatch schedule, i.e. the route's original driver): same DA
+// ID, else the same name (after the DRIVERS tab's go-by names).
+function sheetDriverTest(r) {
+  const sheetNames = new Set([r.driver, ...(r.drivers || [])].filter(Boolean).map(norm));
+  return (t) => (r.daIds || []).includes(t.id) ||
+    sheetNames.has(norm(preferredName(t.name, '').name)) || sheetNames.has(norm(t.name));
+}
+// One driver per route for the Phone numbers tab: the sheet's driver when the route is on the
+// sheet, else the first driver Cortex lists. Rescue / split drivers only show in the hover.
+function mainDriver(cx, list) {
+  if (!list || !list.length) return { t: null, how: 'none' };
+  let row = null;
+  for (const rows of (state.built || new Map()).values()) { row = rows.find((x) => x.cx === cx); if (row) break; }
+  if (row) {
+    const t = list.find(sheetDriverTest(row));
+    if (t) return { t, how: 'sheet' };
+    return { t: list[0], how: 'nomatch', sheet: row.driver };
+  }
+  return { t: list[0], how: 'first' };
+}
 function applyPhones(rows) {
   const ph = phonesFor($('date').value);
   for (const r of rows) { r.phone = ''; r.phoneFlag = ''; r.phoneNote = ''; }
@@ -682,13 +702,10 @@ function applyPhones(rows) {
       gone.push(r.cx);
       continue;
     }
-    // The sheet's driver: same DA ID, else the same name (after the DRIVERS tab's go-by names).
-    const sheetNames = new Set([r.driver, ...(r.drivers || [])].filter(Boolean).map(norm));
-    const same = (t) => (r.daIds || []).includes(t.id) ||
-      sheetNames.has(norm(preferredName(t.name, '').name)) || sheetNames.has(norm(t.name));
+    const same = sheetDriverTest(r);
     const mine = list.filter(same);
     const others = list.filter((t) => !same(t));
-    const shown = mine.length ? mine : list;
+    const shown = mine.length ? mine : list.slice(0, 1);
     r.phone = shown.map((t) => t.phone || '?').join(' / ');
     const notes = shown.map((t) => `${t.name}: ${t.phone || 'no phone in Cortex yet'}`);
     if (!mine.length) {
@@ -1323,7 +1340,7 @@ function matchPhones(text) {
   return lines.map((line) => {
     const cx = line.split('\t')[0].trim();
     const hit = cx ? byKey.get(cxKey(cx)) : null;
-    return { cx, phone: hit ? hit.phone : '', found: !!hit, who: hit ? hit.who : '' };
+    return { cx, phone: hit ? hit.phone : '', found: !!hit, who: hit ? hit.who : '', other: !!(hit && hit.other) };
   });
 }
 function showMatch() {
@@ -1338,7 +1355,7 @@ function showMatch() {
   const filled = m.filter((x) => x.cx);
   const miss = filled.filter((x) => !x.found);
   out.innerHTML = '<table class="sheet phones"><thead><tr><th>Your CX</th><th>Phone</th></tr></thead><tbody>' +
-    m.map((x) => `<tr><td class="c">${esc(x.cx)}</td><td class="phone${x.cx && !x.found ? ' van-warn' : /\?/.test(x.phone) ? ' van-sub' : ''}"` +
+    m.map((x) => `<tr><td class="c">${esc(x.cx)}</td><td class="phone${(x.cx && !x.found) || x.other ? ' van-warn' : /\?/.test(x.phone) ? ' van-sub' : ''}"` +
       `${x.who ? ` title="${esc(x.who)}"` : x.cx && !x.found ? ' title="Not in Cortex at the Final check: left blank"' : ''}>${esc(x.phone)}</td></tr>`).join('') +
     '</tbody></table>';
   btn.disabled = false;
@@ -1360,12 +1377,17 @@ function phoneTabRows() {
   const ph = phonesFor($('date').value);
   if (!ph) return [];
   const dir = state.phoneDesc ? -1 : 1;
-  return [...ph.routes].filter(([cx]) => !DSP_INIT_RE.test(cx)).map(([cx, list]) => ({
-    cx,
-    phone: (list || []).map((t) => t.phone || '?').join(' / '),
-    who: (list || []).map((t) => `${t.name || 'unknown'}: ${t.phone || 'no phone in Cortex yet'}`).join(' · ') || 'No driver on this route in Cortex',
-    missing: !list || !list.length || list.some((t) => !t.phone),
-  })).sort((a, b) => natural(a.cx, b.cx) * dir);
+  const line = (t) => `${t.name || 'unknown'}: ${t.phone || 'no phone in Cortex yet'}`;
+  return [...ph.routes].filter(([cx]) => !DSP_INIT_RE.test(cx)).map(([cx, list]) => {
+    const { t, how, sheet } = mainDriver(cx, list);
+    if (!t) return { cx, phone: '', who: 'No driver on this route in Cortex', missing: true, other: false };
+    const others = list.filter((x) => x !== t);
+    const who = [
+      line(t) + (how === 'sheet' ? ' (driver on the sheet)' : how === 'nomatch' ? ` (sheet has ${sheet || 'no driver'}; this is the first driver Cortex lists)` : ' (not on the sheet; first driver Cortex lists)'),
+      others.length ? `Rescue / split, not shown: ${others.map(line).join(', ')}` : '',
+    ].filter(Boolean).join(' · ');
+    return { cx, phone: t.phone || '?', who, missing: !t.phone, other: how === 'nomatch' };
+  }).sort((a, b) => natural(a.cx, b.cx) * dir);
 }
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
@@ -1553,7 +1575,7 @@ function renderMain() {
       `<th class="sortable sorted" data-phone-sort title="Sort by route (click to reverse)">CX ${state.phoneDesc ? '▼' : '▲'}</th><th>Phone</th></tr></thead><tbody>`;
     for (const r of list) {
       h += `<tr><td class="c">${esc(r.cx)}</td>` +
-        `<td class="phone${r.missing ? ' van-sub' : ''}" title="${esc(r.who)}">${esc(r.phone)}</td></tr>`;
+        `<td class="phone${r.other ? ' van-warn' : r.missing ? ' van-sub' : ''}" title="${esc(r.who)}">${esc(r.phone)}</td></tr>`;
     }
     if (!list.length) h += '<tr><td colspan="2">No routes in the Final check.</td></tr>';
     $('tableWrap').innerHTML = h + '</tbody></table>';
@@ -1577,7 +1599,7 @@ function renderMain() {
   for (const r of rows) {
     html += (r.routesOnly ? '<tr class="routes-only" title="Only in the Routes download: not in the schedule export">' : '<tr>') +
       `<td class="c stcab ${r.stcColor}" title="${esc('Route: ' + (r.stc || 'no service type') + (r.van ? ' · Van ' + r.van : ''))}">${esc(r.stcAbbr)}</td>` +
-      `<td class="van${r.vanFlag ? ' van-' + r.vanFlag : ''}${/w$/i.test(r.van) ? ' van-w' : ''}${r.noChains ? ' van-nochain' : ''}${r.locked ? ' locked' : ''}"${r.vanNote ? ` title="${esc(r.vanNote)}"` : ''}>${esc(r.van)}</td>` +
+      `<td class="van${r.vanFlag ? ' van-' + r.vanFlag : ''}${/wr?$/i.test(r.van) ? ' van-w' : ''}${r.noChains ? ' van-nochain' : ''}${r.locked ? ' locked' : ''}"${r.vanNote ? ` title="${esc(r.vanNote)}"` : ''}>${esc(r.van)}</td>` +
       `<td class="drv${r.matched ? '' : ' unmatched'}${r.fuzzy ? ' fuzzy' : ''}"${r.fuzzy ? ` title="Close-name match: ${esc(r.fuzzy)}"` : ''}>${esc(r.driver)}</td>` +
       `<td class="c" title="${esc(r.stc)}">${r.routesOnly ? '◆ ' : ''}${esc(r.cx)}</td>` +
       `<td class="c">${esc(r.staging)}</td>` +
@@ -2024,7 +2046,7 @@ function renderFleet(list, source) {
       `<td class="fl-vans">${vans(g.op)}${g.down.length ? ` <span class="fl-down">(not operational: ${vans(g.down)})</span>` : ''}</td></tr>`).join('') +
     `<tr class="fl-total"><td></td><td><b>Total</b></td><td class="n"><b>${op.length}</b></td><td class="n">${all.length - op.length}</td><td class="n">${all.length}</td><td></td></tr>` +
     `</tbody></table>` +
-    `<p class="status"><span class="fl-w">300w</span> = winter (chains) · <span class="fl-r">R</span> = rescue / sweep (counted as operational, used last) · hover a van for make / model. Van numbers in grey are grounded, in maintenance or pending.</p>`;
+    `<p class="status"><span class="fl-w">W</span> = winter (chains) · <span class="fl-r">R</span> = rescue / sweep (counted as operational, used last) · a number can end in both, e.g. 016WR = rescue van with chains · hover a van for make / model. Van numbers in grey are grounded, in maintenance or pending.</p>`;
   $('fleetSource').textContent = source;
 }
 async function openFleet() {
