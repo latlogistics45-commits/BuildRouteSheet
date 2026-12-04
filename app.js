@@ -1312,6 +1312,50 @@ const visibleCols = () => (phonesFor($('date').value) ? [...COLS, PHONE_COL] : C
 const PHONE_TAB = 'Phone numbers';
 const PHONE_TAB_COLS = [['CX', 'cx'], ['Phone', 'phone']];
 state.phoneDesc = false;
+// Match my sheet: the route log's CX column pasted in (any order, blank rows kept) comes back
+// as the phone numbers in that same order, one per line, to paste down its Phone column as
+// plain values. Spaces / dashes / capitals don't matter ("MRA 2" = "mra2").
+state.matchText = '';
+const cxKey = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+function matchPhones(text) {
+  const byKey = new Map(phoneTabRows().map((r) => [cxKey(r.cx), r]));
+  const lines = String(text || '').replace(/\r/g, '').replace(/\n+$/, '').split('\n');
+  return lines.map((line) => {
+    const cx = line.split('\t')[0].trim();
+    const hit = cx ? byKey.get(cxKey(cx)) : null;
+    return { cx, phone: hit ? hit.phone : '', found: !!hit, who: hit ? hit.who : '' };
+  });
+}
+function showMatch() {
+  const text = state.matchText || '';
+  const out = $('matchPreview'), btn = $('matchCopy'), st = $('matchStatus');
+  if (!text.trim()) {
+    out.innerHTML = '<p class="status">The phone numbers show here in the same order, ready to paste down the Phone column (as plain values, so each day stays as it was).</p>';
+    btn.disabled = true; st.textContent = '';
+    return;
+  }
+  const m = matchPhones(text);
+  const filled = m.filter((x) => x.cx);
+  const miss = filled.filter((x) => !x.found);
+  out.innerHTML = '<table class="sheet phones"><thead><tr><th>Your CX</th><th>Phone</th></tr></thead><tbody>' +
+    m.map((x) => `<tr><td class="c">${esc(x.cx)}</td><td class="phone${x.cx && !x.found ? ' van-warn' : /\?/.test(x.phone) ? ' van-sub' : ''}"` +
+      `${x.who ? ` title="${esc(x.who)}"` : x.cx && !x.found ? ' title="Not in Cortex at the Final check: left blank"' : ''}>${esc(x.phone)}</td></tr>`).join('') +
+    '</tbody></table>';
+  btn.disabled = false;
+  st.textContent = `${filled.length - miss.length} of ${filled.length} matched` +
+    (miss.length ? ` · not found (left blank): ${miss.map((x) => x.cx).join(', ')}` : '');
+}
+async function copyMatch() {
+  const m = matchPhones(state.matchText);
+  try {
+    // A driver with no phone yet ('?') is left out, so the pasted cell is blank, not '?'.
+    const clean = (p) => p.split(' / ').filter((x) => x && x !== '?').join(' / ');
+    await navigator.clipboard.writeText(m.map((x) => clean(x.phone)).join('\n'));
+    $('matchStatus').textContent = `Copied ${m.length} lines. Click the Phone cell on the same row as the first CX you copied, and paste.`;
+  } catch (e) {
+    $('matchStatus').textContent = 'Copy failed: ' + e.message;
+  }
+}
 function phoneTabRows() {
   const ph = phonesFor($('date').value);
   if (!ph) return [];
@@ -1499,7 +1543,13 @@ function renderMain() {
   }
   if (state.activeTab === PHONE_TAB) {
     const list = phoneTabRows();
-    let h = '<table class="sheet phones"><thead><tr>' +
+    if (state.matchDate !== sel) { state.matchDate = sel; state.matchText = ''; } // new date: start empty
+    let h = '<div class="match-box"><div class="match-in">' +
+      '<label for="matchIn"><b>Match my sheet:</b> paste the CX column from your route log</label>' +
+      `<textarea id="matchIn" rows="12" spellcheck="false" placeholder="CX12&#10;CX101&#10;MRA 2&#10;…">${esc(state.matchText || '')}</textarea></div>` +
+      '<div class="match-out"><div class="match-head"><button id="matchCopy" class="secondary" disabled>Copy matched phones</button>' +
+      '<span class="status" id="matchStatus"></span></div><div id="matchPreview"></div></div></div>';
+    h += '<table class="sheet phones"><thead><tr>' +
       `<th class="sortable sorted" data-phone-sort title="Sort by route (click to reverse)">CX ${state.phoneDesc ? '▼' : '▲'}</th><th>Phone</th></tr></thead><tbody>`;
     for (const r of list) {
       h += `<tr><td class="c">${esc(r.cx)}</td>` +
@@ -1508,6 +1558,9 @@ function renderMain() {
     if (!list.length) h += '<tr><td colspan="2">No routes in the Final check.</td></tr>';
     $('tableWrap').innerHTML = h + '</tbody></table>';
     $('tableWrap').querySelector('th[data-phone-sort]').onclick = () => { state.phoneDesc = !state.phoneDesc; render(); };
+    $('matchIn').oninput = () => { state.matchText = $('matchIn').value; showMatch(); };
+    $('matchCopy').onclick = copyMatch;
+    showMatch();
     return;
   }
 

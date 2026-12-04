@@ -109,6 +109,13 @@ table.sheet td.van.van-nochain, .key.nochain { background: #7fd3ff; color: #e000
 @media print { table.sheet td.van.van-nochain { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
 .tab.phone-tab { font-style: italic; }
 table.sheet.phones td { padding-right: 24px; }
+.match-box { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; margin: 4px 0 14px; padding: 10px 12px; background: #f3f7fc; border: 1px solid #c9d8ea; border-radius: 8px; }
+.match-in { display: flex; flex-direction: column; gap: 6px; }
+.match-in textarea { width: 180px; font: 13px/1.5 ui-monospace, Consolas, monospace; }
+.match-out { flex: 1; min-width: 260px; }
+.match-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
+#matchPreview { max-height: 360px; overflow: auto; }
+@media print { .match-box { display: none; } }
 table.sheet td.van.locked::after { content: " \1F512"; font-size: 9px; font-weight: 400; }
 @media print { table.sheet td.van.locked::after { content: none; } }
 table.sheet td.kf.dot:not(.yes) { color: #9b2c2c; font-weight: 700; }
