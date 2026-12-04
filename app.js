@@ -36,14 +36,11 @@ const GRANTS_PASS = { lat: 42.439, lon: -123.328 };
 // Winter routes (chains / winter gear) get a ❄. A route is a winter route when its stop
 // center (from Cortex) falls in one of these areas. Returns the area's name, or ''.
 const SISKIYOU_SUMMIT = { lat: 42.066, lon: -122.600 }; // I-5 south toward Yreka
-const SEXTON_SUMMIT = { lat: 42.598, lon: -123.373 };   // I-5 north toward Roseburg
 function winterArea(c) {
   if (!c) return '';
   if (milesBetween(KLAMATH_FALLS, c) <= Number(settings.kfRadius)) return 'Klamath Falls';
   // South of the Siskiyou summit along the I-5 side (west of the Klamath Falls area).
   if (c.lat < SISKIYOU_SUMMIT.lat && c.lon < -122.2) return 'Siskiyou Pass (Yreka)';
-  // North of the Sexton summit on the I-5 side (east of here is Shady Cove / Prospect).
-  if (c.lat > SEXTON_SUMMIT.lat && c.lon < -123.0) return 'Sexton Pass (Roseburg)';
   return '';
 }
 // Cortex gives no route distance, so the day's miles are estimated from the stop center:
@@ -984,7 +981,7 @@ function renderLockBar() {
 function assignVehicles(rows) {
   const msgs = [];
   state.spareVans = null;
-  for (const r of rows) { r.van = ''; r.vanNote = ''; r.vanFlag = ''; r.vanSub = ''; r.locked = false; r.lockedFrom = null; r.vanClass = routeVanClass(r.stc, r.cx); }
+  for (const r of rows) { r.van = ''; r.vanNote = ''; r.vanFlag = ''; r.noChains = false; r.vanSub = ''; r.locked = false; r.lockedFrom = null; r.vanClass = routeVanClass(r.stc, r.cx); }
   markDot(rows);
   const keep = state.keepC0;
   const cur = currentLock();
@@ -1207,6 +1204,7 @@ function assignVehicles(rows) {
       if (r.winterArea && !v.winter) {
         noChains.push(`${r.cx} (${v.id})`);
         r.vanFlag = 'warn';
+        r.noChains = true;
         notes.push('Winter route but no winter-equipped (W) van was left of this type');
       }
       const need = VAN_QUAL[v.cls];
@@ -1309,6 +1307,22 @@ const SPARE_COLS = COLS.map(([h, k]) => [h, SPARE_KEYS[k] || '']);
 // The Phone column only shows once the Final check has been run for the date.
 const PHONE_COL = ['Phone', 'phone'];
 const visibleCols = () => (phonesFor($('date').value) ? [...COLS, PHONE_COL] : COLS);
+// Phone numbers tab (after the Final check): every route in Cortex at that moment, whether or
+// not it's on the sheet, with its driver's phone. Click the CX header to reverse the order.
+const PHONE_TAB = 'Phone numbers';
+const PHONE_TAB_COLS = [['CX', 'cx'], ['Phone', 'phone']];
+state.phoneDesc = false;
+function phoneTabRows() {
+  const ph = phonesFor($('date').value);
+  if (!ph) return [];
+  const dir = state.phoneDesc ? -1 : 1;
+  return [...ph.routes].filter(([cx]) => !DSP_INIT_RE.test(cx)).map(([cx, list]) => ({
+    cx,
+    phone: (list || []).map((t) => t.phone || '?').join(' / '),
+    who: (list || []).map((t) => `${t.name || 'unknown'}: ${t.phone || 'no phone in Cortex yet'}`).join(' · ') || 'No driver on this route in Cortex',
+    missing: !list || !list.length || list.some((t) => !t.phone),
+  })).sort((a, b) => natural(a.cx, b.cx) * dir);
+}
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 // ---------- sort ----------
@@ -1439,7 +1453,9 @@ function renderMain() {
   $('output').classList.remove('hidden');
   $('copyPhonesBtn').classList.toggle('hidden', !phonesFor(sel));
   const spare = state.spareVans;
-  if (!cycles.has(state.activeTab) && !(state.activeTab === SPARE_TAB && spare)) state.activeTab = cycles.keys().next().value;
+  const hasPhones = !!phonesFor(sel);
+  if (!cycles.has(state.activeTab) && !(state.activeTab === SPARE_TAB && spare) && !(state.activeTab === PHONE_TAB && hasPhones)) state.activeTab = cycles.keys().next().value;
+  document.querySelector('.sort-ctl').classList.toggle('hidden', state.activeTab === PHONE_TAB);
   renderTotals(cycles, pending, dspInit);
 
   const tabs = $('tabs');
@@ -1459,6 +1475,14 @@ function renderMain() {
     t.onclick = () => { state.activeTab = SPARE_TAB; render(); };
     tabs.appendChild(t);
   }
+  if (hasPhones) {
+    const t = document.createElement('div');
+    t.className = 'tab phone-tab' + (state.activeTab === PHONE_TAB ? ' active' : '');
+    t.textContent = `📞 ${PHONE_TAB} (${phoneTabRows().length})`;
+    t.title = 'Every route in Cortex at the Final check, with its driver\'s phone number';
+    t.onclick = () => { state.activeTab = PHONE_TAB; render(); };
+    tabs.appendChild(t);
+  }
   $('printTitle').textContent = `${state.activeTab} — ${sel}${state.schedule && state.schedule.station ? ' — ' + state.schedule.station : ''}`;
   if (state.activeTab === SPARE_TAB) {
     let h = '<table class="sheet spare"><thead><tr>' + SPARE_COLS.map(([x]) => `<th>${esc(x)}</th>`).join('') + '</tr></thead><tbody>';
@@ -1471,6 +1495,19 @@ function renderMain() {
     }
     if (!spare.length) h += `<tr><td colspan="${SPARE_COLS.length}">Every operational vehicle is assigned.</td></tr>`;
     $('tableWrap').innerHTML = h + '</tbody></table>';
+    return;
+  }
+  if (state.activeTab === PHONE_TAB) {
+    const list = phoneTabRows();
+    let h = '<table class="sheet phones"><thead><tr>' +
+      `<th class="sortable sorted" data-phone-sort title="Sort by route (click to reverse)">CX ${state.phoneDesc ? '▼' : '▲'}</th><th>Phone</th></tr></thead><tbody>`;
+    for (const r of list) {
+      h += `<tr><td class="c">${esc(r.cx)}</td>` +
+        `<td class="phone${r.missing ? ' van-sub' : ''}" title="${esc(r.who)}">${esc(r.phone)}</td></tr>`;
+    }
+    if (!list.length) h += '<tr><td colspan="2">No routes in the Final check.</td></tr>';
+    $('tableWrap').innerHTML = h + '</tbody></table>';
+    $('tableWrap').querySelector('th[data-phone-sort]').onclick = () => { state.phoneDesc = !state.phoneDesc; render(); };
     return;
   }
 
@@ -1487,7 +1524,7 @@ function renderMain() {
   for (const r of rows) {
     html += (r.routesOnly ? '<tr class="routes-only" title="Only in the Routes download: not in the schedule export">' : '<tr>') +
       `<td class="c stcab ${r.stcColor}" title="${esc('Route: ' + (r.stc || 'no service type') + (r.van ? ' · Van ' + r.van : ''))}">${esc(r.stcAbbr)}</td>` +
-      `<td class="van${r.vanFlag ? ' van-' + r.vanFlag : ''}${/w$/i.test(r.van) ? ' van-w' : ''}${r.locked ? ' locked' : ''}"${r.vanNote ? ` title="${esc(r.vanNote)}"` : ''}>${esc(r.van)}</td>` +
+      `<td class="van${r.vanFlag ? ' van-' + r.vanFlag : ''}${/w$/i.test(r.van) ? ' van-w' : ''}${r.noChains ? ' van-nochain' : ''}${r.locked ? ' locked' : ''}"${r.vanNote ? ` title="${esc(r.vanNote)}"` : ''}>${esc(r.van)}</td>` +
       `<td class="drv${r.matched ? '' : ' unmatched'}${r.fuzzy ? ' fuzzy' : ''}"${r.fuzzy ? ` title="Close-name match: ${esc(r.fuzzy)}"` : ''}>${esc(r.driver)}</td>` +
       `<td class="c" title="${esc(r.stc)}">${r.routesOnly ? '◆ ' : ''}${esc(r.cx)}</td>` +
       `<td class="c">${esc(r.staging)}</td>` +
@@ -1511,6 +1548,7 @@ function renderMain() {
 
 function activeRows() {
   if (state.activeTab === SPARE_TAB) return state.spareVans || [];
+  if (state.activeTab === PHONE_TAB) return phoneTabRows();
   return state.built ? sortRows(state.built.get(state.activeTab) || []) : [];
 }
 function toDelimited(sep, quote) {
@@ -1518,7 +1556,7 @@ function toDelimited(sep, quote) {
     v = String(v);
     return quote && /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v.replace(/[\t\n]/g, ' ');
   };
-  const cols = state.activeTab === SPARE_TAB ? SPARE_COLS : visibleCols();
+  const cols = state.activeTab === SPARE_TAB ? SPARE_COLS : state.activeTab === PHONE_TAB ? PHONE_TAB_COLS : visibleCols();
   const lines = [cols.map(([h]) => q(h)).join(sep)];
   for (const r of activeRows()) lines.push(cols.map(([, k]) => q(k && r[k] != null ? r[k] : '')).join(sep));
   return lines.join('\n');
@@ -1761,8 +1799,9 @@ async function pullPhones(date) {
   }
   setPhones(date, resp.phones, new Date().toISOString());
   savePhones();
+  state.activeTab = PHONE_TAB;
   render();
-  const done = `Final check done at ${clock(state.phones.at)}: Phone column filled. Vans unchanged.`;
+  const done = `Final check done at ${clock(state.phones.at)}: Phone numbers tab and Phone column filled. Vans unchanged.`;
   setPull('', done);
   if (!shareOn()) return;
   const err = await shareRun(date, 'phones', state.phones.at, { routes: phonesList(state.phones) });

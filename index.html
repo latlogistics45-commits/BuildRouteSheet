@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Build Route Sheet</title>
-<link rel="stylesheet" href="app.css?v=2.15.0">
+<link rel="stylesheet" href="app.css?v=2.16.0">
 </head>
 <body>
 <header>
@@ -19,7 +19,7 @@
   </div>
   <span id="pullStatus" class="pull-status"></span>
   <!-- App version: bump here AND in the ?v= on app.css / app.js above and below (patch 2.1.x = small fix, minor 2.x = new feature, major = big change). The ?v= makes browsers load the new files right away. -->
-  <span class="app-version" title="App version">v2.15.0</span>
+  <span class="app-version" title="App version">v2.16.0</span>
 </header>
 <dialog id="fleetDlg" class="fleet-dlg">
   <div class="fleet-head">
@@ -74,7 +74,8 @@
             <li><span class="key"><b style="color:#2b6cb0">300w</b></span> Winter van (chains)</li>
             <li><span class="key">🔒</span> Locked earlier today (C0 / AMXL, or Cycle 1 once locked)</li>
             <li><span class="key" style="background:#f9d7b5">orange</span> Other size (the right size ran out)</li>
-            <li><span class="key" style="background:#fbd5d5">red</span> Check it: no chains on a winter route, or driver not SV / XL qualified</li>
+            <li><span class="key nochain">301</span> Wrong van: winter route on a van without chains (no W)</li>
+            <li><span class="key" style="background:#fbd5d5">red</span> Check it: driver not SV / XL qualified, van gone in Cortex, or small van on a long route (hover for why)</li>
             <li><span class="key" style="background:var(--yellow)">yellow</span> No van assigned</li>
             <li><span class="key" style="background:#fbd5d5"><b>R</b></span> Rescue / sweep van (last resort only)</li>
           </ul>
@@ -191,6 +192,6 @@
 
 </main>
 <script src="vendor/xlsx.full.min.js"></script>
-<script src="app.js?v=2.15.0"></script>
+<script src="app.js?v=2.16.0"></script>
 </body>
 </html>
