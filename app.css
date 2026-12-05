@@ -7,7 +7,7 @@
 body { margin: 0; font: 14px/1.4 Roboto, "Segoe UI", Arial, sans-serif; color: var(--text); background: var(--bg); }
 header { background: var(--navy-dark); color: #fff; padding: 12px 20px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 header h1 { font-size: 18px; margin: 0; font-weight: 600; }
-header .app-version { margin-left: auto; font-size: 11px; color: #fff; opacity: .75; }
+header .app-version { font-size: 11px; color: #fff; opacity: .75; }
 main { padding: 16px 20px 40px; max-width: 1200px; }
 .card { background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; margin-bottom: 14px; }
 .card h2 { font-size: 15px; margin: 0 0 10px; }
@@ -159,3 +159,17 @@ table.sheet.fleet tr.fl-total td { border-top: 2px solid var(--navy); background
 .legend .key { flex: none; min-width: 84px; text-align: center; padding: 1px 6px; border-radius: 3px; border: 1px solid #d0d4d9; font-weight: 700; font-size: 12px; }
 :where(.legend .key) { background: #fff; }
 .banner-btn { font-size: 13px; padding: 2px 10px; margin-left: 6px; background: var(--navy); color: #fff; border-radius: 6px; vertical-align: middle; }
+.hist-wrap { margin-left: auto; position: relative; }
+#histBtn { padding: 4px 10px; font-size: 13px; }
+.hist-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 50; width: min(580px, 94vw); max-height: 70vh; overflow-y: auto; background: #fff; color: var(--text); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.3); padding: 6px; }
+.hist-menu .h-day { font-size: 12px; font-weight: 700; color: var(--navy-dark); text-transform: uppercase; letter-spacing: .03em; padding: 8px 8px 4px; }
+.hist-menu .h-item { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; width: 100%; text-align: left; background: #fff; color: var(--text); border: 1px solid transparent; border-radius: 6px; padding: 6px 8px; font-size: 13px; }
+.hist-menu .h-item:hover { background: #eef3fb; border-color: #c9d6ec; }
+.hist-menu .h-item.on { border-color: var(--navy); background: #f1f4f9; }
+.hist-menu .h-time { font-weight: 700; min-width: 66px; font-variant-numeric: tabular-nums; }
+.hist-menu .h-total { color: var(--muted); }
+.hist-menu .h-types b.h-key { color: var(--navy-dark); }
+.hist-menu .h-both { background: var(--green); color: #274e13; border-radius: 3px; padding: 0 5px; font-weight: 600; font-size: 12px; }
+.hist-menu .h-src { background: #eef1f5; color: var(--muted); border-radius: 3px; padding: 0 5px; font-size: 12px; }
+.hist-menu .h-empty, .hist-menu .h-foot { color: var(--muted); font-size: 12px; padding: 8px; }
+@media print { .hist-wrap { display: none; } }

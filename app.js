@@ -1685,7 +1685,9 @@ async function pullCortex(date) {
   }
   const at = new Date().toISOString();
   saveRun(date, resp.files, at);
+  addHistory(date, at, resp.files, 'here');
   await useFiles(resp.files);
+  state.shownRunAt = at;
   const done = `Pulled ${date} from Cortex at ${clock(at)}.`;
   setPull('', done);
   if (!shareOn()) return;
@@ -1732,6 +1734,7 @@ async function restoreRun(date) {
   const fresh = `Click "${$('pullBtn').textContent}" to pull fresh from Cortex.`;
   const notRun = `Not run yet for ${day}. Click "${$('pullBtn').textContent}" to pull it from Cortex.`;
   const mine = saved ? `Showing the ${clock(saved.at)} run for ${day} (saved on this computer). ${fresh}` : notRun;
+  state.shownRunAt = saved ? saved.at : null;
   if (saved) await useFiles(saved.files); else render();
   if (!shareOn()) {
     setPull('', mine + (saved || !sharedOn() ? '' : ' (To see runs from other computers, enter the shared run password in Settings.)'));
@@ -1758,7 +1761,9 @@ async function restoreRun(date) {
   }
   if (run && run.files && (!saved || run.at > saved.at)) {
     saveRun(date, run.files, run.at);
+    addHistory(date, run.at, run.files, 'shared');
     await useFiles(run.files);
+    state.shownRunAt = run.at;
     if (my !== pullSeq) return;
     setPull('', `Showing the ${clock(run.at)} run for ${day} (from another computer, through the drivers sheet). ${fresh}`);
     return;
@@ -1795,6 +1800,163 @@ async function fetchShared(date, kind) {
   const j = await shareCall({ run: 'get', date, kind });
   return j.data ? { ...JSON.parse(j.data), at: j.at } : null;
 }
+
+// ---------- History: every pull of today and yesterday ----------
+// The "🕘 History" menu in the header lists each pull (not just the last one) for today's and
+// yesterday's dates, with its time and what was in it (cycles, CX / TX / ... route counts), so an
+// earlier pull can be opened again. Kept in this browser's IndexedDB (a pull is a few hundred KB,
+// too big to keep many in localStorage). Opening one never asks Cortex.
+const HIST_DB = 'brs-history', HIST_STORE = 'runs';
+let histDbP = null;
+function histDb() {
+  if (!histDbP) histDbP = new Promise((resolve, reject) => {
+    if (!window.indexedDB) { reject(new Error('this browser has no IndexedDB')); return; }
+    const req = indexedDB.open(HIST_DB, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(HIST_STORE, { keyPath: 'at' });
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  return histDbP;
+}
+async function histTx(mode, fn) {
+  const db = await histDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(HIST_STORE, mode);
+    const req = fn(tx.objectStore(HIST_STORE));
+    tx.oncomplete = () => resolve(req && 'result' in req ? req.result : undefined);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+const histCutoff = () => localISO(new Date(Date.now() - 86400000)); // yesterday
+// What a pull holds: routes by type (CX, TX, ...) and by cycle. Read from its own files, so it
+// doesn't touch the sheet on screen.
+async function summarizeFiles(files) {
+  const codes = new Set(), cycleOf = new Map();
+  const DSP_INIT = /dsp[\s_-]*initiated/i;
+  for (const f of files) {
+    let sheets;
+    try { sheets = await readSheets(new File([b64ToBytes(f.b64)], f.name)); } catch (e) { continue; }
+    for (const rows of sheets) {
+      const c = classify(rows);
+      if (!c) continue;
+      for (const r of c.rows) {
+        const code = String((c.kind === 'routes' ? r['route code'] : r['route']) || '').trim();
+        if (!code || DSP_INIT.test(code)) continue;
+        codes.add(code);
+        // The schedule's cycle wins; the Routes download's is used when the schedule has none.
+        if (r['cycle'] && (c.kind === 'schedule' || !cycleOf.has(code))) cycleOf.set(code, cycleLabel(r['cycle']));
+      }
+      break;
+    }
+  }
+  const types = {}, cycles = {};
+  for (const code of codes) {
+    const t = routeKey(code).pfx || 'Other';
+    types[t] = (types[t] || 0) + 1;
+    const cy = cycleOf.get(code);
+    if (cy) cycles[cy] = (cycles[cy] || 0) + 1;
+  }
+  return { total: codes.size, types, cycles };
+}
+// Adds one pull (skipped if that exact pull is already kept) and drops dates before yesterday.
+async function addHistory(date, at, files, source) {
+  try {
+    const cutoff = histCutoff();
+    if (date < cutoff) return;
+    const have = await histTx('readonly', (st) => st.get(at));
+    if (!have) {
+      const summary = await summarizeFiles(files);
+      await histTx('readwrite', (st) => st.put({ at, date, files, source, summary }));
+    }
+    const all = await histTx('readonly', (st) => st.getAll());
+    const old = all.filter((e) => e.date < cutoff);
+    if (old.length) await histTx('readwrite', (st) => { old.forEach((e) => st.delete(e.at)); });
+  } catch (e) { /* History is a convenience: the run itself is already saved */ }
+}
+async function listHistory() {
+  const cutoff = histCutoff();
+  const all = await histTx('readonly', (st) => st.getAll());
+  return all.filter((e) => e.date >= cutoff)
+    .sort((a, b) => (a.date === b.date ? (a.at < b.at ? 1 : -1) : (a.date < b.date ? 1 : -1)));
+}
+function histLine(e) {
+  const s = e.summary || { total: 0, types: {}, cycles: {} };
+  const cycRank = (c) => (/^C\d+$/.test(c) ? 0 : 1); // C0, C1, ... first, then AMXL and others
+  const cyc = Object.entries(s.cycles).sort((a, b) => cycRank(a[0]) - cycRank(b[0]) || a[0].localeCompare(b[0], undefined, { numeric: true }));
+  const types = Object.entries(s.types).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const both = s.types.CX && s.types.TX;
+  return `<span class="h-time">${esc(clock(e.at))}</span>` +
+    `<span class="h-total">${s.total} routes</span>` +
+    `<span class="h-cyc">${cyc.map(([c, n]) => `<b>${esc(c)}</b> ${n}`).join(' · ') || '<i>no cycles yet</i>'}</span>` +
+    `<span class="h-types">${types.map(([t, n]) => `<b${t === 'CX' || t === 'TX' ? ' class="h-key"' : ''}>${esc(t)}</b> ${n}`).join(' · ')}</span>` +
+    (both ? '<span class="h-both" title="Has both CX and TX routes">✓ CX + TX</span>' : '') +
+    (e.source === 'shared' ? '<span class="h-src" title="Pulled on another computer, received through the drivers sheet">other PC</span>' : '');
+}
+async function renderHistory() {
+  const menu = $('histMenu');
+  menu.innerHTML = '<div class="h-empty">Loading…</div>';
+  let list;
+  try { list = await listHistory(); } catch (e) {
+    menu.innerHTML = `<div class="h-empty">History isn't available in this browser: ${esc(e.message || e)}</div>`;
+    return;
+  }
+  if (!list.length) {
+    menu.innerHTML = '<div class="h-empty">No pulls kept yet for today or yesterday. Every "Run" from now on is kept here.</div>';
+    return;
+  }
+  const today = localISO();
+  let html = '', day = null;
+  for (const e of list) {
+    if (e.date !== day) {
+      day = e.date;
+      const name = e.date === today ? 'Today · ' : e.date === histCutoff() ? 'Yesterday · ' : '';
+      html += `<div class="h-day">${name}${esc(shortDate(e.date))}</div>`;
+    }
+    const on = state.shownRunAt === e.at && $('date').value === e.date;
+    html += `<button type="button" class="h-item${on ? ' on' : ''}" data-at="${esc(e.at)}" title="Open this pull (doesn't ask Cortex)">${histLine(e)}</button>`;
+  }
+  menu.innerHTML = html + '<div class="h-foot">Times are this computer\'s. Opening a pull never asks Cortex; click Run for a fresh one.</div>';
+}
+async function openHistory(at) {
+  let e = null;
+  try { e = await histTx('readonly', (st) => st.get(at)); } catch (err) { /* below */ }
+  if (!e) { setPull('err', 'That pull is no longer kept.'); return; }
+  if (e.date !== $('date').value) state.keepC0 = true; // a new day starts with C0 + AMXL locked
+  state.dateFromUser = true;
+  const my = ++pullSeq; // drop the answer of a pull or shared-run check still running
+  clearFiles();
+  setDate(e.date);
+  restorePhones(e.date);
+  await useFiles(e.files);
+  if (my !== pullSeq) return;
+  state.shownRunAt = e.at;
+  const day = e.date === localISO() ? 'today' : e.date;
+  setPull('', `Showing the ${clock(e.at)} pull for ${day} (from History). Click "${$('pullBtn').textContent}" to pull fresh from Cortex.`);
+}
+function toggleHistory(open) {
+  const menu = $('histMenu');
+  const show = open === undefined ? menu.classList.contains('hidden') : open;
+  if (show === !menu.classList.contains('hidden')) return;
+  menu.classList.toggle('hidden', !show);
+  $('histBtn').setAttribute('aria-expanded', String(show));
+  if (show) renderHistory();
+}
+$('histBtn').onclick = (ev) => { ev.stopPropagation(); toggleHistory(); };
+$('histMenu').addEventListener('click', (ev) => {
+  ev.stopPropagation();
+  const item = ev.target.closest('.h-item');
+  if (!item) return;
+  toggleHistory(false);
+  openHistory(item.dataset.at);
+});
+document.addEventListener('click', () => toggleHistory(false));
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') toggleHistory(false); });
+// Runs saved before History existed (the last run per date on this computer) are added once.
+try {
+  for (const [d, r] of Object.entries(JSON.parse(localStorage.getItem(RUN_KEY) || '{}') || {})) {
+    if (r && r.at && r.files) addHistory(d, r.at, r.files, 'here');
+  }
+} catch (e) { /* ignore */ }
 
 // ---------- Final: phone numbers (needs extension 2.2.1+) ----------
 const extAtLeast = (want) => {
