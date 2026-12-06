@@ -1001,10 +1001,13 @@ function assignVehicles(rows) {
   const grounded = all.filter((v) => v.operational !== 'OPERATIONAL').length;
 
   const smallOk = (r) => r.estMiles == null || r.estMiles < Number(settings.smallVanMiles);
-  const pick = (classes, ok, r) => {
+  // W vans in the 300s go out first, before the lower-numbered W vans (018W, ...).
+  const w300 = (v) => (v.winter && vanNum(v.id) >= 300 && vanNum(v.id) < 400 ? 0 : 1);
+  const winterPool = [...pool].sort((a, b) => w300(a) - w300(b));
+  const pick = (classes, ok, r, from = pool) => {
     for (const c of classes) {
       if (c === 'SMALL' && r && !smallOk(r)) continue; // keep small vans on short routes
-      const v = pool.find((x) => !x.taken && x.cls === c && ok(x));
+      const v = from.find((x) => !x.taken && x.cls === c && ok(x));
       if (v) return v;
     }
     return null;
@@ -1053,8 +1056,8 @@ function assignVehicles(rows) {
   const open = () => need.filter((r) => !r.van).sort((a, b) =>
     (b.winterArea ? 1 : 0) - (a.winterArea ? 1 : 0) || pk(b) - pk(a));
   const isW = (v) => v.winter, notW = (v) => !v.winter, any = () => true;
-  for (const r of open().filter((x) => x.winterArea)) { const v = pick(exact(r), isW, r); if (v) give(r, v); }
-  for (const r of open().filter((x) => x.winterArea)) { const v = pick(up(r), isW, r); if (v) give(r, v, 'winter'); }
+  for (const r of open().filter((x) => x.winterArea)) { const v = pick(exact(r), isW, r, winterPool); if (v) give(r, v); }
+  for (const r of open().filter((x) => x.winterArea)) { const v = pick(up(r), isW, r, winterPool); if (v) give(r, v, 'winter'); }
   // Step vans hold the most, so none sit spare: step-van routes get theirs first. Any left
   // over go to the biggest standard-van routes (most packages first, never winter routes):
   //   1. near the station (stepVanMiles) or Grants Pass (gpStepMiles), all drivers SV
