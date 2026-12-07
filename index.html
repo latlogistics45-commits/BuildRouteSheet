@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Build Route Sheet</title>
-<link rel="stylesheet" href="app.css?v=2.19.2">
+<link rel="stylesheet" href="app.css?v=2.19.3">
 </head>
 <body>
 <header>
@@ -20,10 +20,10 @@
   <span id="pullStatus" class="pull-status"></span>
   <!-- App version: bump here AND in the ?v= on app.css / app.js above and below (patch 2.1.x = small fix, minor 2.x = new feature, major = big change). The ?v= makes browsers load the new files right away. -->
   <div class="hist-wrap">
-    <button type="button" class="secondary" id="histBtn" aria-haspopup="true" aria-expanded="false" title="Earlier pulls from today and yesterday: open one again without asking Cortex">🕘 History ▾</button>
+    <button type="button" class="secondary" id="histBtn" aria-haspopup="true" aria-expanded="false" title="Earlier pulls from today and the 2 days before: open one again without asking Cortex">🕘 History ▾</button>
     <div class="hist-menu hidden" id="histMenu"></div>
   </div>
-  <span class="app-version" title="App version">v2.19.2</span>
+  <span class="app-version" title="App version">v2.19.3</span>
 </header>
 <dialog id="fleetDlg" class="fleet-dlg">
   <div class="fleet-head">
@@ -195,6 +195,6 @@
 
 </main>
 <script src="vendor/xlsx.full.min.js"></script>
-<script src="app.js?v=2.19.2"></script>
+<script src="app.js?v=2.19.3"></script>
 </body>
 </html>

@@ -83,6 +83,9 @@ function localISO(d = new Date()) {
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
+// Saved runs, phone checks and History keep today and the 2 days before; anything older is deleted.
+const KEEP_DAYS = 3;
+const keepFrom = () => localISO(new Date(Date.now() - (KEEP_DAYS - 1) * 86400000));
 function setDate(iso) {
   $('date').value = iso;
   $('cortexLink').href =
@@ -695,7 +698,7 @@ function savePhones() {
     const all = JSON.parse(localStorage.getItem(PHONES_KEY) || '{}') || {};
     const p = state.phones;
     all[p.date] = { at: p.at, routes: phonesList(p) };
-    const cutoff = localISO(new Date(Date.now() - 3 * 86400000));
+    const cutoff = keepFrom();
     for (const d of Object.keys(all)) if (d < cutoff) delete all[d];
     localStorage.setItem(PHONES_KEY, JSON.stringify(all));
   } catch (e) { /* storage full: still shown, just not kept */ }
@@ -1716,7 +1719,7 @@ function saveRun(date, files, at) {
   try {
     const all = JSON.parse(localStorage.getItem(RUN_KEY) || '{}') || {};
     all[date] = { at, files };
-    const cutoff = localISO(new Date(Date.now() - 2 * 86400000));
+    const cutoff = keepFrom();
     for (const d of Object.keys(all)) if (d < cutoff) delete all[d];
     localStorage.setItem(RUN_KEY, JSON.stringify(all));
   } catch (e) {
@@ -1816,9 +1819,9 @@ async function fetchShared(date, kind) {
   try { return { ...JSON.parse(j.data), at: j.at }; } catch (e) { return { damaged: true }; }
 }
 
-// ---------- History: every pull of today and yesterday ----------
-// The "🕘 History" menu in the header lists each pull (not just the last one) for today's and
-// yesterday's dates, with its time and what was in it (cycles, CX / TX / ... route counts), so an
+// ---------- History: every pull of today and the 2 days before ----------
+// The "🕘 History" menu in the header lists each pull (not just the last one) for today and
+// the 2 days before, with its time and what was in it (cycles, CX / TX / ... route counts), so an
 // earlier pull can be opened again. Kept in this browser's IndexedDB (a pull is a few hundred KB,
 // too big to keep many in localStorage). Opening one never asks Cortex.
 const HIST_DB = 'brs-history', HIST_STORE = 'runs';
@@ -1842,7 +1845,7 @@ async function histTx(mode, fn) {
     tx.onerror = () => reject(tx.error);
   });
 }
-const histCutoff = () => localISO(new Date(Date.now() - 86400000)); // yesterday
+const histCutoff = keepFrom; // today and the 2 days before
 // What a pull holds: routes by type (CX, TX, ...) and by cycle. Read from its own files, so it
 // doesn't touch the sheet on screen.
 async function summarizeFiles(files) {
@@ -1873,7 +1876,7 @@ async function summarizeFiles(files) {
   }
   return { total: codes.size, types, cycles };
 }
-// Adds one pull (skipped if that exact pull is already kept) and drops dates before yesterday.
+// Adds one pull (skipped if that exact pull is already kept) and drops dates older than KEEP_DAYS.
 async function addHistory(date, at, files, source) {
   try {
     const cutoff = histCutoff();
@@ -1883,10 +1886,14 @@ async function addHistory(date, at, files, source) {
       const summary = await summarizeFiles(files);
       await histTx('readwrite', (st) => st.put({ at, date, files, source, summary }));
     }
-    const all = await histTx('readonly', (st) => st.getAll());
-    const old = all.filter((e) => e.date < cutoff);
-    if (old.length) await histTx('readwrite', (st) => { old.forEach((e) => st.delete(e.at)); });
+    await pruneHistory();
   } catch (e) { /* History is a convenience: the run itself is already saved */ }
+}
+async function pruneHistory() {
+  const cutoff = histCutoff();
+  const all = await histTx('readonly', (st) => st.getAll());
+  const old = all.filter((e) => e.date < cutoff);
+  if (old.length) await histTx('readwrite', (st) => { old.forEach((e) => st.delete(e.at)); });
 }
 async function listHistory() {
   const cutoff = histCutoff();
@@ -1916,7 +1923,7 @@ async function renderHistory() {
     return;
   }
   if (!list.length) {
-    menu.innerHTML = '<div class="h-empty">No pulls kept yet for today or yesterday. Every "Run" from now on is kept here.</div>';
+    menu.innerHTML = '<div class="h-empty">No pulls kept yet for the last 3 days. Every "Run" from now on is kept here.</div>';
     return;
   }
   const today = localISO();
@@ -1924,7 +1931,7 @@ async function renderHistory() {
   for (const e of list) {
     if (e.date !== day) {
       day = e.date;
-      const name = e.date === today ? 'Today · ' : e.date === histCutoff() ? 'Yesterday · ' : '';
+      const name = e.date === today ? 'Today · ' : e.date === localISO(new Date(Date.now() - 86400000)) ? 'Yesterday · ' : '';
       html += `<div class="h-day">${name}${esc(shortDate(e.date))}</div>`;
     }
     const on = state.shownRunAt === e.at && $('date').value === e.date;
@@ -1972,6 +1979,16 @@ try {
     if (r && r.at && r.files) addHistory(d, r.at, r.files, 'here');
   }
 } catch (e) { /* ignore */ }
+// Each time the page opens, saved runs, phone checks and History older than KEEP_DAYS are deleted
+// (not only when a new run is saved).
+for (const key of [RUN_KEY, PHONES_KEY]) {
+  try {
+    const all = JSON.parse(localStorage.getItem(key) || '{}') || {};
+    const old = Object.keys(all).filter((d) => d < keepFrom());
+    if (old.length) { old.forEach((d) => delete all[d]); localStorage.setItem(key, JSON.stringify(all)); }
+  } catch (e) { /* ignore */ }
+}
+pruneHistory().catch(() => {});
 
 // ---------- Final: phone numbers (needs extension 2.2.1+) ----------
 const extAtLeast = (want) => {
