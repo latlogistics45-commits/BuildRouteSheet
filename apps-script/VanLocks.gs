@@ -15,18 +15,23 @@
  * saves the new set (an empty set = unlocked).
  *
  * Version 3 also shares each date's last run (the Cortex files) and its Final phone check
- * between computers, in the SHARED RUNS tab (created on first use, last 3 days kept). They
+ * between computers, in the SHARED RUNS tab (created on first use). They
  * hold drivers' names and phone numbers, so they need a password: in the Apps Script editor,
  * Project Settings (gear) > Script Properties > Add script property: RUN_PASSWORD = a password
  * of your choice. Type the same password in the app's Settings > "Shared run password" on
  * each computer. No RUN_PASSWORD = runs are not shared (van locks still work).
+ *
+ * Version 4: SHARED RUNS keeps only 3 days (today and the 2 days before, in the script's
+ * time zone); older rows are removed on every shared-run save or read, so the tab never needs
+ * cleaning by hand. A run takes several rows (one per part): if some are deleted by hand,
+ * that copy is reported as damaged instead of breaking the app, and the next Run replaces it.
  */
 const TAB = 'VAN LOCKS';
 const KEEP_DAYS = 30;
-const VERSION = 3;
+const VERSION = 4;
 const COLS = 5;
 const RUN_TAB = 'SHARED RUNS';
-const RUN_KEEP_DAYS = 3;
+const RUN_KEEP_DAYS = 3; // today + the 2 days before
 const RUN_COLS = 5; // Date, Kind, Saved at, Part, Data
 const PART = 45000; // a cell holds at most 50,000 characters; each part starts with ~ so Sheets never reads it as a formula or number
 
@@ -75,17 +80,43 @@ function doGet(e) {
   return json_({ ok: true, v: VERSION, lock: lockFor_(rows_(sheet_()), date) });
 }
 
-// ---------- shared runs (version 3) ----------
+// ---------- shared runs (version 3, cleanup + damage check in version 4) ----------
+const RUN_HEAD = ['Date', 'Kind', 'Saved at', 'Part', 'Data'];
 function runSheet_() {
   const ss = SpreadsheetApp.getActive();
   let sh = ss.getSheetByName(RUN_TAB);
   if (!sh) {
     sh = ss.insertSheet(RUN_TAB);
     sh.getRange('A:E').setNumberFormat('@');
-    sh.getRange(1, 1, 1, RUN_COLS).setValues([['Date', 'Kind', 'Saved at', 'Part', 'Data']]).setFontWeight('bold');
+    sh.getRange(1, 1, 1, RUN_COLS).setValues([RUN_HEAD]).setFontWeight('bold');
     sh.setFrozenRows(1);
   }
+  if (String(sh.getRange(1, 1).getValue()) !== 'Date') {
+    // The header row was deleted: put it back above the data, so no part is skipped.
+    sh.insertRowBefore(1);
+    sh.getRange(1, 1, 1, RUN_COLS).setValues([RUN_HEAD]).setFontWeight('bold');
+  }
   return sh;
+}
+// First date kept: today and the RUN_KEEP_DAYS - 1 days before, in the script's time zone.
+function runCutoff_() {
+  return Utilities.formatDate(new Date(Date.now() - (RUN_KEEP_DAYS - 1) * 86400000), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+}
+// Rewrites the tab with only these rows.
+function writeRuns_(sh, oldCount, keep) {
+  if (oldCount) sh.getRange(2, 1, oldCount, RUN_COLS).clearContent();
+  if (keep.length) sh.getRange(2, 1, keep.length, RUN_COLS).setValues(keep);
+}
+// The saved copy of one date + kind: its newest parts joined in order. If parts were deleted
+// the joined text isn't valid JSON any more, and it is reported as damaged.
+function savedRun_(rows, date, kind) {
+  const mine = rows.filter((r) => r[0] === date && r[1] === kind);
+  if (!mine.length) return { at: null, data: null };
+  const at = mine.map((r) => r[2]).sort().pop();
+  const data = mine.filter((r) => r[2] === at).sort((a, b) => Number(a[3]) - Number(b[3]))
+    .map((r) => r[4].replace(/^~/, '')).join('');
+  try { JSON.parse(data); } catch (err) { return { at, data: null, damaged: true }; }
+  return { at, data };
 }
 function runRows_(sh) {
   const n = sh.getLastRow() - 1;
@@ -93,9 +124,10 @@ function runRows_(sh) {
 }
 const isKind_ = (k) => k === 'run' || k === 'phones';
 
-// Body (JSON): { run: 'get', key, date, kind } -> { ok, v, at, data } (at/data null if none)
+// Body (JSON): { run: 'get', key, date, kind } -> { ok, v, at, data, damaged } (at/data null if none or damaged)
 //              { run: 'put', key, date, kind, at, data } -> { ok, v, at, kept }
-// A put older than what's saved is ignored (kept: false), so the newest run always wins.
+// A put older than a good saved copy is ignored (kept: false), so the newest run always wins;
+// a damaged copy never blocks a put. Both drop rows older than RUN_KEEP_DAYS.
 function runPost_(body) {
   const pw = PropertiesService.getScriptProperties().getProperty('RUN_PASSWORD');
   if (!pw) return json_({ ok: false, v: VERSION, error: 'no RUN_PASSWORD set in the script' });
@@ -106,21 +138,26 @@ function runPost_(body) {
   lock.waitLock(20000);
   try {
     const sh = runSheet_();
-    let rows = runRows_(sh);
-    const mine = rows.filter((r) => r[0] === date && r[1] === kind).sort((a, b) => Number(a[3]) - Number(b[3]));
-    const savedAt = mine.length ? mine[0][2] : null;
+    const rows = runRows_(sh);
+    // Only the last RUN_KEEP_DAYS days stay (blank rows left by hand edits go too).
+    const cutoff = runCutoff_();
+    const fresh = rows.filter((r) => isDate_(r[0]) && r[0] >= cutoff);
+    const pruned = fresh.length !== rows.length;
+    const saved = savedRun_(fresh, date, kind);
     if (body.run === 'get') {
-      return json_({ ok: true, v: VERSION, at: savedAt, data: mine.length ? mine.map((r) => r[4].slice(1)).join('') : null });
+      if (pruned) writeRuns_(sh, rows.length, fresh);
+      return json_({ ok: true, v: VERSION, at: saved.data ? saved.at : null, data: saved.data, damaged: !!saved.damaged });
     }
     const data = String(body.data || '');
     const at = String(body.at || new Date().toISOString()).slice(0, 30);
     if (!data) return json_({ ok: false, error: 'bad request' });
-    if (savedAt && savedAt > at) return json_({ ok: true, v: VERSION, at: savedAt, kept: false });
-    const cutoff = Utilities.formatDate(new Date(Date.now() - RUN_KEEP_DAYS * 86400000), 'UTC', 'yyyy-MM-dd');
-    const keep = rows.filter((r) => r[0] >= cutoff && !(r[0] === date && r[1] === kind));
+    if (saved.data && saved.at > at) {
+      if (pruned) writeRuns_(sh, rows.length, fresh);
+      return json_({ ok: true, v: VERSION, at: saved.at, kept: false });
+    }
+    const keep = fresh.filter((r) => !(r[0] === date && r[1] === kind));
     for (let i = 0, p = 0; i < data.length; i += PART, p++) keep.push([date, kind, at, String(p), '~' + data.slice(i, i + PART)]);
-    if (rows.length) sh.getRange(2, 1, rows.length, RUN_COLS).clearContent();
-    if (keep.length) sh.getRange(2, 1, keep.length, RUN_COLS).setValues(keep);
+    writeRuns_(sh, rows.length, keep);
     return json_({ ok: true, v: VERSION, at, kept: true });
   } finally {
     lock.releaseLock();

@@ -1752,6 +1752,14 @@ async function restoreRun(date) {
     return;
   }
   if (my !== pullSeq) return; // another date was picked, or Run was clicked, meanwhile
+  // A damaged shared copy counts as none: this computer's copy (if any) is shared in its place.
+  const damaged = [run && run.damaged && 'run', ph && ph.damaged && 'Final phone check'].filter(Boolean);
+  if (run && run.damaged) run = null;
+  if (ph && ph.damaged) ph = null;
+  const broken = damaged.length
+    ? ` The shared ${damaged.join(' and ')} for ${day} in the drivers sheet is incomplete (rows were deleted from the SHARED RUNS tab), so it was skipped.` +
+      (saved ? ' This computer\'s copy was shared in its place.' : ' Open the app on the computer that ran it (it re-shares its copy), or click Run again.')
+    : '';
   const localPh = phonesFor(date);
   // This computer has a newer copy than the sheet (e.g. run before sharing was set up):
   // share it now, so the other computers get it too.
@@ -1768,11 +1776,11 @@ async function restoreRun(date) {
     await useFiles(run.files);
     state.shownRunAt = run.at;
     if (my !== pullSeq) return;
-    setPull('', `Showing the ${clock(run.at)} run for ${day} (from another computer, through the drivers sheet). ${fresh}`);
+    setPull(broken ? 'err' : '', `Showing the ${clock(run.at)} run for ${day} (from another computer, through the drivers sheet). ${fresh}${broken}`);
     return;
   }
   if (newPhones) render();
-  setPull('', mine + (newPhones ? ` Phone numbers from the ${clock(ph.at)} Final check on another computer.` : ''));
+  setPull(broken ? 'err' : '', mine + (newPhones ? ` Phone numbers from the ${clock(ph.at)} Final check on another computer.` : '') + broken);
 }
 
 // ---------- shared runs: the drivers sheet's SHARED RUNS tab (VanLocks.gs version 3) ----------
@@ -1799,9 +1807,13 @@ async function shareRun(date, kind, at, obj) {
     return e.message || String(e);
   }
 }
+// The date's shared copy, null if none, or { damaged: true } if rows of it were deleted from the
+// SHARED RUNS tab (a run takes several rows; with one gone the rest can't be read).
 async function fetchShared(date, kind) {
   const j = await shareCall({ run: 'get', date, kind });
-  return j.data ? { ...JSON.parse(j.data), at: j.at } : null;
+  if (j.damaged) return { damaged: true };
+  if (!j.data) return null;
+  try { return { ...JSON.parse(j.data), at: j.at }; } catch (e) { return { damaged: true }; }
 }
 
 // ---------- History: every pull of today and yesterday ----------
