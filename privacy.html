@@ -22,10 +22,13 @@ sheet. It works together with the Build Route Sheet web app at
   <li><b>Amazon Logistics (Cortex) pages, logistics.amazon.com.</b> When you pick a date in the app, the extension
     opens the Cortex Routes page and the Dispatch page for that date in background tabs, under your own logged-in
     Cortex session. It clicks the same export buttons you would (the Routes download and Export schedule) and reads
-    the route list each page loads, including each route's center location, so it can mark routes near
-    Klamath Falls. It then closes those tabs.</li>
-  <li><b>The Build Route Sheet app page.</b> The extension passes the two exported files and the route locations
-    to the app page open in your browser.</li>
+    the route list each page loads, including each route's center location. It also opens each route's own page in
+    that background tab and keeps only two things from it: where the route's stops are (rounded to about half a mile,
+    with no addresses or customer names) and the total size of its packages (from each package's length, width and
+    height). These are used to mark winter routes that go over a mountain pass and to put the biggest routes in the
+    biggest vans. It then closes those tabs.</li>
+  <li><b>The Build Route Sheet app page.</b> The extension passes the two exported files, the route locations and
+    the stop locations and package sizes to the app page open in your browser.</li>
 </ul>
 
 <h2>What happens to the data</h2>
