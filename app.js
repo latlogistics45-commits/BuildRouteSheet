@@ -642,7 +642,11 @@ function build() {
       far.map((r) => `${r.cx} ${Math.round(r.farMiles)} mi`).join(', ')]);
   }
   if (state.centroids && !state.stops && routes) {
-    msgs.push(['warn', 'Winter check used each route\'s stop center only, so a route that heads over a pass from a non-winter start can be missed: this pull has no stop list (the Chrome extension needs version 2.4.0; Reload it in chrome://extensions, then Run again).']);
+    // A banner, not a list line: without stops, winter routes like TX1 (12/7) go unflagged.
+    const ext = document.documentElement.dataset.brsExtension;
+    msgs.unshift(['alert', '<b>⚠ Winter routes may be missing: this pull has no stop list.</b> ' +
+      'Only each route\'s stop center was checked, so a route that heads over a pass from a non-winter start (like TX1 to Klamath Falls) is not flagged ❄ and may not get a W van. ' +
+      `The Chrome extension needs version 2.4.0 or later${ext ? ` (this computer has ${esc(ext)})` : ''}: update or Reload it in chrome://extensions, refresh this page, then Run again.`]);
   }
   if (!state.centroids && routes) {
     msgs.push(['warn', 'Winter and long-distance checks unavailable: route locations only come with an automatic pull from Cortex (the extension), not from files loaded by hand.']);
