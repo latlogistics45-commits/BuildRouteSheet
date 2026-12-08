@@ -96,6 +96,11 @@ table.sheet tr.routes-only td.c:nth-child(2) { font-style: italic; }
 table.sheet td.drv.fuzzy { background: #f9d7b5; }
 .alert.kf-banner { background: #e3f0ff; border-color: #2b6cb0; color: #123c66; }
 .alert.kf-banner b { color: #0b2e52; }
+/* DOT vehicles without enough qualified drivers: bright red, can't be missed. */
+.alert.dot-banner { background: #d93025; border-color: #8b1a12; color: #fff; font-size: 15px; }
+.alert.dot-banner b { color: #fff; }
+.alert.dot-banner.acked { background: #f4c7c3; color: #8b1a12; }
+.alert.dot-banner.acked b { color: #8b1a12; }
 table.sheet td.kf { text-align: center; min-width: 64px; white-space: nowrap; }
 table.sheet td.kf.yes { background: #2b6cb0; color: #fff; font-weight: 700; }
 input.changed { background: #fff2cc; border-color: #e0a800; }
@@ -144,6 +149,13 @@ table.sheet.fleet tr.fl-total td { border-top: 2px solid var(--navy); background
 .lock-switch.on { background: #d9ead3; border-color: #38761d; color: #1e4d0f; }
 .lock-switch.off { background: #fde2e1; border-color: #d93025; color: #8b1a12; }
 .lock-switch:disabled { opacity: .7; }
+/* Van plan switch: follow service types, or biggest van -> biggest route. */
+.mode-switch { display: inline-flex; align-items: center; gap: 10px; padding: 8px 16px; border-radius: 8px; border: 3px solid #6b7280; background: #f3f4f6; color: #1f2937; font-size: 15px; font-weight: 600; cursor: pointer; line-height: 1.25; }
+.mode-switch input { width: 20px; height: 20px; margin: 0; cursor: pointer; }
+.mode-switch small { display: block; font-size: 12px; font-weight: 400; opacity: .9; }
+.mode-switch.on { border-color: #7c3aed; background: #ede9fe; color: #3b0764; }
+/* Test copy (localhost): nothing is written to the drivers sheet. */
+.test-copy { background: #7c3aed; color: #fff; font-weight: 700; text-align: center; padding: 6px 10px; font-size: 14px; }
 @media print { .lock-bar { display: none !important; } }
 .legend { margin: 6px 0 4px; font-size: 13px; }
 .legend summary { display: inline-block; list-style: none; padding: 5px 12px; border: 1px solid var(--navy); border-radius: 4px; color: var(--navy); background: #fff; font-weight: 600; user-select: none; }

@@ -33,15 +33,39 @@ const KLAMATH_FALLS = { lat: 42.2249, lon: -121.7817 };
 const STATION = { lat: 42.385, lon: -122.893 };
 // Grants Pass, OR (downtown): second area where spare step vans go to the biggest routes.
 const GRANTS_PASS = { lat: 42.439, lon: -123.328 };
-// Winter routes (chains / winter gear) get a ❄. A route is a winter route when its stop
-// center (from Cortex) falls in one of these areas. Returns the area's name, or ''.
+// Winter routes (chains / winter gear) get a ❄. A route is a winter route when ANY of its
+// stops (from Cortex, read by the extension) is in one of these areas, i.e. the driver has to
+// go over a pass; without stops, its stop center is checked instead. Returns the area's name, or ''.
 const SISKIYOU_SUMMIT = { lat: 42.066, lon: -122.600 }; // I-5 south toward Yreka
+// East of this longitude the roads out of the Rogue Valley climb into the Cascades: Hwy 66
+// (Green Springs), Dead Indian Memorial Rd (Howard Prairie, Lake of the Woods) and Butte
+// Falls. Ashland, Talent, Eagle Point, Shady Cove and Lake Creek are all west of it.
+// Hwy 62 up to Prospect (north of BUTTE_FALLS_MAX_LAT) is NOT a winter area (user, 12/7).
+const PASS_LON = -122.60;
+const BUTTE_FALLS_MAX_LAT = 42.62;
 function winterArea(c) {
   if (!c) return '';
   if (milesBetween(KLAMATH_FALLS, c) <= Number(settings.kfRadius)) return 'Klamath Falls';
   // South of the Siskiyou summit along the I-5 side (west of the Klamath Falls area).
   if (c.lat < SISKIYOU_SUMMIT.lat && c.lon < -122.2) return 'Siskiyou Pass (Yreka)';
+  if (c.lon > PASS_LON && c.lat > 41.9 && c.lat < 43.3) {
+    if (c.lat >= BUTTE_FALLS_MAX_LAT) return ''; // Hwy 62 / Prospect: not a winter area
+    if (c.lat >= 42.45) return 'Butte Falls';
+    if (c.lat >= 42.2) return 'Dead Indian Memorial Rd';
+    return 'Green Springs (Hwy 66) / Siskiyou summit';
+  }
   return '';
+}
+// A route's stops in winter areas: { area, n (stops there), areas: [[name, n], ...] }, or null.
+function stopsWinter(pts) {
+  const by = new Map();
+  for (const [lat, lon] of pts) {
+    const a = winterArea({ lat, lon });
+    if (a) by.set(a, (by.get(a) || 0) + 1);
+  }
+  if (!by.size) return null;
+  const areas = [...by].sort((a, b) => b[1] - a[1]);
+  return { area: areas[0][0], n: areas.reduce((s, x) => s + x[1], 0), areas };
 }
 // Cortex gives no route distance, so the day's miles are estimated from the stop center:
 // out and back by road (straight line x 1.25 each way) plus 20 mi between stops.
@@ -575,19 +599,34 @@ function build() {
     rows.sort((a, b) => (leaveMin(a) - leaveMin(b) || 0) || a._key.pfx.localeCompare(b._key.pfx) || a._key.num - b._key.num);
   }
 
-  // Winter flag: route's stop center (from Cortex) is in Klamath Falls or over a pass.
+  // Winter flag: any of the route's stops (or, without stops, its stop center) is in Klamath
+  // Falls or over a pass. Distance: its farthest stop (or its stop center) from the station.
   const kfByTab = [];
   for (const [label, rows] of cycles) {
     for (const r of rows) {
       const c = state.centroids && state.centroids.get(r.cx);
-      r.hasLoc = !!c;
-      r.winterArea = winterArea(c);
-      r.farMiles = c ? milesBetween(STATION, c) : null;
+      const st = state.stops && state.stops.get(r.cx);
+      r.hasLoc = !!(c || (st && st.pts.length));
+      r.winterStops = null;
+      r.cuft = st && st.sized ? st.cuft : null;
+      // Stop center: the average of its stops (Cortex's own "centroid" can sit far from most
+      // of them: TX1 on 12/7 showed Ashland, with 59 of 69 stops in Klamath Falls).
+      r.center = st && st.pts.length
+        ? { lat: st.pts.reduce((s, p) => s + p[0], 0) / st.pts.length, lon: st.pts.reduce((s, p) => s + p[1], 0) / st.pts.length }
+        : c || null;
+      if (st && st.pts.length) {
+        r.winterStops = stopsWinter(st.pts);
+        r.winterArea = r.winterStops ? r.winterStops.area : '';
+        r.farMiles = Math.max(...st.pts.map(([lat, lon]) => milesBetween(STATION, { lat, lon })));
+      } else {
+        r.winterArea = winterArea(c);
+        r.farMiles = c ? milesBetween(STATION, c) : null;
+      }
       r.far = r.farMiles != null && r.farMiles > Number(settings.farMiles);
       r.estMiles = r.farMiles == null ? null : estDayMiles(r.farMiles);
       r.kf = [r.winterArea ? '❄' : '', r.far ? '🛣️' : ''].filter(Boolean).join(' ');
     }
-    const kfs = rows.filter((r) => r.winterArea).map((r) => r.cx);
+    const kfs = rows.filter((r) => r.winterArea).map((r) => r.cx + (r.winterStops ? ` (${r.winterStops.n} stop${r.winterStops.n === 1 ? '' : 's'})` : ''));
     if (kfs.length) kfByTab.push(`<b>${esc(label)}:</b> <span class="routes">${kfs.map(esc).join(', ')}</span>`);
   }
   const allRows = [...cycles.values()].flat();
@@ -599,8 +638,11 @@ function build() {
   }
   const far = allRows.filter((r) => r.far).sort((a, b) => b.farMiles - a.farMiles);
   if (far.length) {
-    msgs.push(['', `🛣️ ${far.length} long-distance route${far.length === 1 ? '' : 's'} (stop center more than ${settings.farMiles} mi from the station): ` +
+    msgs.push(['', `🛣️ ${far.length} long-distance route${far.length === 1 ? '' : 's'} (${state.stops ? 'farthest stop' : 'stop center'} more than ${settings.farMiles} mi from the station): ` +
       far.map((r) => `${r.cx} ${Math.round(r.farMiles)} mi`).join(', ')]);
+  }
+  if (state.centroids && !state.stops && routes) {
+    msgs.push(['warn', 'Winter check used each route\'s stop center only, so a route that heads over a pass from a non-winter start can be missed: this pull has no stop list (the Chrome extension needs version 2.4.0; Reload it in chrome://extensions, then Run again).']);
   }
   if (!state.centroids && routes) {
     msgs.push(['warn', 'Winter and long-distance checks unavailable: route locations only come with an automatic pull from Cortex (the extension), not from files loaded by hand.']);
@@ -784,6 +826,13 @@ const VAN_QUAL = { STEP: 'SV', BOX: 'XL' };
 const DOT_CLASSES = new Set(['BOX', 'STEP']);
 // Standard van sizes, smallest first, for putting small routes in smaller vans.
 const VAN_SIZE = { SMALL: 1, MEDIUM: 2, LARGE: 3, XL: 4 };
+// Every route van, biggest first, for "biggest van → biggest route" (box trucks stay on the
+// AMXL routes). A step van route whose driver isn't SV also falls back down this list.
+const BIG_ORDER = ['STEP', 'CDV16', 'CDV14', 'CDV12', 'XL', 'LARGE', 'MEDIUM', 'SMALL'];
+// Which plan the vans follow: 'service' (each route's service type, the usual) or 'size'
+// (biggest van → biggest route). Kept on this computer.
+const VAN_MODE_KEY = 'brs.vanMode';
+state.vanMode = localStorage.getItem(VAN_MODE_KEY) === 'size' ? 'size' : 'service';
 const pkgCount = (r) => (typeof r.packages === 'number' ? r.packages : 1e9);
 
 // DOT flag in the Special column: the route's vehicle (or, with no van yet, its type) is a
@@ -815,6 +864,7 @@ function readLocks() {
   try { return JSON.parse(localStorage.getItem(LOCK_KEY) || '{}') || {}; } catch (e) { return {}; }
 }
 function writeLocks(all) {
+  if (TEST_COPY) return;
   const cutoff = localISO(new Date(Date.now() - 7 * 86400000)); // keep a week
   for (const d of Object.keys(all)) if (d < cutoff) delete all[d];
   localStorage.setItem(LOCK_KEY, JSON.stringify(all));
@@ -828,12 +878,15 @@ function lockDate() {
 // The shared lock for the date: { date, lock, v, loading, error } (v = script version).
 state.sharedLock = null;
 state.keepC0 = true;
-const sharedOn = () => !!String(settings.lockUrl || '').trim();
+// The local test copy (serve-local.ps1, http://localhost:8765/) never reads or writes the drivers
+// sheet (van locks, shared runs) and ignores every lock, so a backtest can't touch the real day.
+const TEST_COPY = /^(localhost|127.0.0.1)$/.test(location.hostname);
+const sharedOn = () => !TEST_COPY && !!String(settings.lockUrl || '').trim();
 const sharedReady = (d) => sharedOn() && state.sharedLock && state.sharedLock.date === d &&
   !state.sharedLock.loading && !state.sharedLock.error;
 function currentLock() {
   const d = lockDate();
-  if (!d) return null;
+  if (!d || TEST_COPY) return null;
   return (sharedReady(d) ? state.sharedLock.lock : readLocks()[d]) || null;
 }
 const hasVans = (g) => !!(g && g.vans && Object.keys(g.vans).length);
@@ -946,6 +999,12 @@ function renderLockBar() {
     c1Btn.className = 'lock-switch off';
     c1Btn.innerHTML = `🔓 Cycle 1 <b>UNLOCKED</b><small>${c1Rows.length ? 'vans re-planned every run — click to lock after the real Cycle 1 run' : 'no Cycle 1 routes in this run yet'}</small>`;
   }
+  const size = state.vanMode === 'size';
+  $('sizeMode').checked = size;
+  $('sizeModeWrap').className = 'mode-switch' + (size ? ' on' : '');
+  $('sizeModeNote').textContent = size
+    ? 'ticked: the biggest routes (cubic feet of packages) get the biggest vans the driver may drive'
+    : 'unticked: vans follow each route\'s service type';
   c1Btn.disabled = !!blocked || (!c1 && !c1Rows.some((r) => r.van));
   c1Btn.title = blocked ? `Can't change the Cycle 1 lock: ${blocked}.` : c1
     ? 'Unlock Cycle 1: its vans are planned from scratch again, on every computer.'
@@ -1007,9 +1066,23 @@ function assignVehicles(rows) {
   // W vans in the 300s go out first, before the lower-numbered W vans (018W, ...).
   const w300 = (v) => (v.winter && vanNum(v.id) >= 300 && vanNum(v.id) < 400 ? 0 : 1);
   const winterPool = [...pool].sort((a, b) => w300(a) - w300(b));
+  // DOT vehicles (step vans, box trucks) only ever go to a route whose drivers are all marked
+  // qualified (SV / XL) in the DRIVERS tab; no driver yet, or not in the tab, = not qualified.
+  const qualOk = (r, cls) => !VAN_QUAL[cls] || (!!state.driverQuals && !!r.matched && !!r.drivers && r.drivers.length > 0 &&
+    r.drivers.every((d) => (state.driverQuals.get(d) || new Set()).has(VAN_QUAL[cls])));
+  // Why a route's drivers can't have a DOT vehicle of this class.
+  const whoNotQual = (r, cls = r.vanClass) => {
+    const q = VAN_QUAL[cls];
+    if (!state.driverQuals) return 'the DRIVERS tab couldn\'t be read';
+    if (!r.drivers || !r.drivers.length) return r.driver ? `${r.driver} isn't in the DRIVERS tab` : 'no driver on it yet';
+    if (!r.matched) return `${r.driver} isn't fully matched in the DRIVERS tab`;
+    const miss = r.drivers.filter((d) => !(state.driverQuals.get(d) || new Set()).has(q));
+    return `${miss.join(', ')} ${miss.length === 1 ? 'isn\'t' : 'aren\'t'} marked ${q} in the DRIVERS tab`;
+  };
   const pick = (classes, ok, r, from = pool) => {
     for (const c of classes) {
       if (c === 'SMALL' && r && !smallOk(r)) continue; // keep small vans on short routes
+      if (r && !qualOk(r, c)) continue;
       const v = from.find((x) => !x.taken && x.cls === c && ok(x));
       if (v) return v;
     }
@@ -1059,25 +1132,66 @@ function assignVehicles(rows) {
   const open = () => need.filter((r) => !r.van).sort((a, b) =>
     (b.winterArea ? 1 : 0) - (a.winterArea ? 1 : 0) || pk(b) - pk(a));
   const isW = (v) => v.winter, notW = (v) => !v.winter, any = () => true;
-  for (const r of open().filter((x) => x.winterArea)) { const v = pick(exact(r), isW, r, winterPool); if (v) give(r, v); }
-  for (const r of open().filter((x) => x.winterArea)) { const v = pick(up(r), isW, r, winterPool); if (v) give(r, v, 'winter'); }
-  // Step vans hold the most, so none sit spare: step-van routes get theirs first. Any left
-  // over go to the biggest standard-van routes (most packages first, never winter routes):
-  //   1. near the station (stepVanMiles) or Grants Pass (gpStepMiles), all drivers SV
-  //   2. in those same areas, any driver (flagged "not qualified" below)
-  //   3. anywhere, any driver (only when no route in those areas is left)
-  for (const r of open().filter((x) => x.vanClass === 'STEP')) { const v = pick(['STEP'], any, r); if (v) give(r, v); }
+  const sizeMode = state.vanMode === 'size';
+  // Spare step vans stay near the station (stepVanMiles) or Grants Pass (gpStepMiles), going
+  // by the route's stop center; only when no route there can take one do they go anywhere.
   const stepLeft = () => pool.some((v) => !v.taken && v.cls === 'STEP');
   const stepArea = (r) => {
-    const c = state.centroids && state.centroids.get(r.cx);
+    const c = r.center;
     if (!c) return '';
-    if (r.farMiles <= Number(settings.stepVanMiles)) return 'station';
+    if (milesBetween(STATION, c) <= Number(settings.stepVanMiles)) return 'station';
     if (milesBetween(GRANTS_PASS, c) <= Number(settings.gpStepMiles)) return 'Grants Pass';
     return '';
   };
-  const svOk = (r) => !!state.driverQuals && r.drivers && r.drivers.length > 0 && r.matched &&
-    r.drivers.every((d) => (state.driverQuals.get(d) || new Set()).has('SV'));
-  const tiers = [(r) => stepArea(r) && svOk(r), (r) => stepArea(r), () => true];
+  // "Biggest van → biggest route" (the switch above the tabs): service types are set aside,
+  // except that AMXL routes keep their box trucks. Routes are ranked by the cubic feet of
+  // their packages (by package count when a route has no sizes), and each takes the biggest
+  // van left that it may use: step vans only with SV drivers, on the biggest routes near the
+  // station or Grants Pass first; small vans only on short routes; W vans kept for the winter
+  // routes, which pick first.
+  const sizeRank = new Map();
+  let sizeBy = '';
+  if (sizeMode) {
+    const vol = need.length > 0 && need.every((r) => r.cuft != null);
+    sizeBy = vol ? 'ft³' : 'packages';
+    const size = (r) => (vol ? r.cuft : pkgCount(r));
+    need.filter((r) => r.vanClass !== 'BOX').sort((a, b) => size(b) - size(a) || pkgCount(b) - pkgCount(a))
+      .forEach((r, i) => sizeRank.set(r, i + 1));
+    const bySize = (list) => list.sort((a, b) => sizeRank.get(a) - sizeRank.get(b));
+    for (const r of open().filter((x) => x.vanClass === 'BOX')) { const v = pick(['BOX'], any, r); if (v) give(r, v); }
+    for (const r of bySize(open().filter((x) => x.winterArea && sizeRank.has(x)))) { const v = pick(BIG_ORDER, isW, r, winterPool); if (v) give(r, v, 'big'); }
+    // Step vans: the biggest non-winter routes near the station / Grants Pass with SV drivers,
+    // then (only if some are still spare) the biggest SV routes anywhere.
+    [(r) => stepArea(r), () => true].forEach((ok, tier) => {
+      for (const r of bySize(open().filter((x) => sizeRank.has(x) && !x.winterArea && ok(x)))) {
+        if (!stepLeft()) return;
+        const v = pick(['STEP'], any, r);
+        if (v) { give(r, v, 'big'); r.stepArea = stepArea(r); r.stepTier = tier; }
+      }
+    });
+    for (const r of bySize(open().filter((x) => sizeRank.has(x)))) {
+      let v = null;
+      for (const c of BIG_ORDER.slice(1)) { v = pick([c], notW, r) || pick([c], any, r); if (v) break; }
+      if (v) give(r, v, 'big');
+    }
+  }
+  if (!sizeMode) {
+  for (const r of open().filter((x) => x.winterArea)) { const v = pick(exact(r), isW, r, winterPool); if (v) give(r, v); }
+  for (const r of open().filter((x) => x.winterArea)) { const v = pick(up(r), isW, r, winterPool); if (v) give(r, v, 'winter'); }
+  // Step vans hold the most, so none sit spare: step-van routes get theirs first (SV
+  // drivers only). Any left over go to the biggest standard-van routes whose drivers are all
+  // SV (most packages first, never winter routes):
+  //   1. near the station (stepVanMiles) or Grants Pass (gpStepMiles)
+  //   2. anywhere else
+  // A step van is never given to a driver who isn't SV; it stays spare instead.
+  for (const r of open().filter((x) => x.vanClass === 'STEP')) { const v = pick(['STEP'], any, r); if (v) give(r, v); }
+  // A step-van route whose driver isn't SV gets the next biggest van instead (CDV 16, 14, ...).
+  for (const r of open().filter((x) => x.vanClass === 'STEP' && !qualOk(x, 'STEP'))) {
+    let v = null;
+    for (const c of BIG_ORDER.slice(1)) { v = pick([c], notW, r) || pick([c], any, r); if (v) break; }
+    if (v) give(r, v, 'notSV');
+  }
+  const tiers = [(r) => stepArea(r) && qualOk(r, 'STEP'), (r) => qualOk(r, 'STEP')];
   tiers.forEach((ok, tier) => {
     if (!stepLeft()) return;
     const cand = open()
@@ -1123,6 +1237,7 @@ function assignVehicles(rows) {
     r.vanVehicle = v;
     give(q, small, 'down');
   }
+  } // end of the service-type plan
   // Last resort: a long small-van route with nothing else left still gets a small van.
   for (const r of open().filter((x) => x.vanClass === 'SMALL')) { const v = pick(['SMALL'], any); if (v) give(r, v, 'farSmall'); }
   // Very last resort: a rescue / sweep (R) van of the right type, else the next size up,
@@ -1131,6 +1246,7 @@ function assignVehicles(rows) {
     const smaller = VAN_SIZE[r.vanClass] ? Object.keys(VAN_SIZE).filter((c) => VAN_SIZE[c] < VAN_SIZE[r.vanClass]).reverse() : [];
     let v = null;
     for (const c of [r.vanClass, ...(VAN_FALLBACK[r.vanClass] || []), ...smaller]) {
+      if (!qualOk(r, c)) continue;
       const free = rescue.filter((x) => !x.taken && x.cls === c);
       v = (r.winterArea && free.find((x) => x.winter)) || free.find((x) => !x.winter) || free[0];
       if (v) break;
@@ -1148,9 +1264,13 @@ function assignVehicles(rows) {
       r.vanFlag = 'none';
       notes.push(`Unknown vehicle type for "${r.stc || 'no service type'}"`);
     } else if (!v) {
-      short.set(r.vanClass, [...(short.get(r.vanClass) || []), r.cx]);
       r.vanFlag = 'none';
-      notes.push(`No operational ${VAN_NAMES[r.vanClass]} left`);
+      if (DOT_CLASSES.has(r.vanClass) && !qualOk(r, r.vanClass)) {
+        notes.push(`Calls for ${anVan(r.vanClass)}, but ${whoNotQual(r)}: no van given`);
+      } else {
+        short.set(r.vanClass, [...(short.get(r.vanClass) || []), r.cx]);
+        notes.push(`No operational ${VAN_NAMES[r.vanClass]} left`);
+      }
     } else {
       notes.push(`${v.id}: ${VAN_NAMES[v.cls] || v.serviceType}${v.winter ? ', winter equipped (W)' : ''} — ${v.make || ''} ${v.model || ''}`.trim());
       if (r.locked) notes.push(`🔒 Locked ${r.lockedFrom.what} van: kept from the ${lockTime(r.lockedFrom.from)} lock`);
@@ -1159,12 +1279,20 @@ function assignVehicles(rows) {
         rescueUsed.push(`${r.cx} ${v.id}${v.cls !== r.vanClass ? ` (${VAN_NAMES[v.cls]} for ${VAN_NAMES[r.vanClass]})` : ''}`);
         notes.push('Rescue / sweep van (R): used only because no other van was left');
       }
-      if (r.vanSub === 'step') {
+      if (r.vanSub === 'big') {
+        const rank = sizeRank.get(r);
+        notes.push(`Biggest van → biggest route: #${rank} of ${sizeRank.size} by ${sizeBy === 'ft³' ? `cubic feet (${r.cuft} ft³)` : `packages (${r.packages === '' ? '?' : r.packages})`}` +
+          (v.cls === 'STEP' ? `; step van, driver SV, ${r.stepArea === 'station' ? 'near the station' : r.stepArea ? `near ${r.stepArea}` : 'no SV route left near the station or Grants Pass'}` : '') +
+          (v.cls !== r.vanClass ? `; its service type calls for ${anVan(r.vanClass)}` : ''));
+      } else if (r.vanSub === 'notSV') {
+        r.vanFlag = 'sub';
+        notes.push(`Calls for a step van, but ${whoNotQual(r, 'STEP')}, so the next biggest van`);
+      } else if (r.vanSub === 'step') {
         const where = r.stepArea === 'station' ? 'near the station' : r.stepArea ? `near ${r.stepArea}` : 'outside the step van areas';
-        stepUps.push(`${r.cx} ${v.id} (${r.packages} pkgs, ${where}${r.stepTier === 0 ? '' : ', driver not SV'})`);
-        notes.push(`Spare step van on ${r.stepTier === 2 ? 'the biggest route left' : 'one of the biggest routes'} ${where} (${r.packages} packages)` +
-          (r.stepTier === 0 ? '' : r.stepTier === 1 ? '; no nearby route left with an SV-qualified driver' : '; no route left in the step van areas'));
-        if (r.stepTier === 2) r.vanFlag = 'sub';
+        stepUps.push(`${r.cx} ${v.id} (${r.packages} pkgs, ${where})`);
+        notes.push(`Spare step van on one of the biggest routes ${where} (${r.packages} packages), driver SV` +
+          (r.stepTier === 0 ? '' : '; no route near the station or Grants Pass left with an SV driver'));
+        if (r.stepTier === 1) r.vanFlag = 'sub';
       } else if (r.vanSub) {
         if (r.vanSub === 'farSmall') { r.vanFlag = 'warn'; longSmall.push(`${r.cx} ${v.id} (~${r.estMiles} mi)`); }
         else (r.vanSub === 'down' ? downs : r.vanSub === 'far' ? farUps : subs).push(`${r.cx} ${v.id} (${VAN_NAMES[v.cls]} for ${VAN_NAMES[r.vanClass]}${r.vanSub === 'down' ? ', ' + (r.packages === '' ? '? pkgs' : r.packages + ' pkgs') : ''})`);
@@ -1203,6 +1331,18 @@ function assignVehicles(rows) {
     delete r.vanVehicle;
   }
 
+  // Red banner: DOT vehicles (step vans, box trucks) that couldn't go out for lack of
+  // qualified drivers. In the size plan a step-van service type doesn't ask for one, so only
+  // box-truck (AMXL) routes count there; spare step vans always do.
+  const dotRoutes = rows.filter((r) => DOT_CLASSES.has(r.vanClass) && !r.locked && !qualOk(r, r.vanClass) &&
+    (!sizeMode || r.vanClass === 'BOX'));
+  const spareStep = pool.filter((v) => !v.taken && v.cls === 'STEP');
+  const dotMsg = (dotRoutes.length || spareStep.length) ? ['dot',
+    '<b>🚫 Not enough qualified drivers to be assigned the DOT vans.</b> ' +
+    'A step van or box truck only ever goes to drivers marked SV (step van) or XL (box truck) in the DRIVERS tab; no one else was given one.' +
+    (dotRoutes.length ? `<br>Routes that call for one: <span class="routes">${dotRoutes.map((r) =>
+      `${esc(r.cx)} → ${r.van ? esc(r.van) : 'no van'}`).join(', ')}</span> (${dotRoutes.map((r) => `${esc(r.cx)}: ${esc(whoNotQual(r))}`).join('; ')})` : '') +
+    (spareStep.length ? `<br>Step van${spareStep.length === 1 ? '' : 's'} left unused (no SV driver left on a route that could take ${spareStep.length === 1 ? 'it' : 'them'}): <span class="routes">${spareStep.map((v) => esc(v.id)).join(', ')}</span>` : '')] : null;
   const assigned = rows.filter((r) => r.van).length;
   state.spareVans = fleet.filter((v) => !v.taken).map((v) => ({
     van: v.id,
@@ -1233,7 +1373,7 @@ function assignVehicles(rows) {
   if (rescueUsed.length) msgs.push(['alert', `<b>⚠ Rescue / sweep (R) van put on a route</b> — no other van was left: <span class="routes">${rescueUsed.map(esc).join('; ')}</span>`]);
   if (noChains.length) msgs.push(['alert', `<b>❄ Winter route${noChains.length === 1 ? '' : 's'} without a W (chains) van:</b> <span class="routes">${noChains.map(esc).join(', ')}</span>`]);
   if (qual.length) msgs.push(['alert', `<b>⚠ Driver not qualified for the vehicle</b> (step van needs SV, box truck needs XL in the DRIVERS tab): <span class="routes">${qual.map(esc).join('; ')}</span>`]);
-  if (stepUps.length) msgs.push(['', `Spare step vans on the biggest routes within ${settings.stepVanMiles} mi of the station or ${settings.gpStepMiles} mi of Grants Pass (SV-qualified drivers first): ${stepUps.join('; ')}`]);
+  if (stepUps.length) msgs.push(['', `Spare step vans on the biggest routes within ${settings.stepVanMiles} mi of the station or ${settings.gpStepMiles} mi of Grants Pass (SV drivers only): ${stepUps.join('; ')}`]);
   if (!state.centroids && stepUps.length) msgs.push(['warn', 'Without route locations, spare step vans went to the biggest routes anywhere.']);
   if (subs.length) msgs.push(['warn', `Bigger van used (the right size ran out, or a winter route needed a W van): ${subs.join('; ')}`]);
   if (farUps.length) msgs.push(['', `Small-van routes over ~${settings.smallVanMiles} mi given a bigger van (estimated miles): ${farUps.join('; ')}`]);
@@ -1241,6 +1381,11 @@ function assignVehicles(rows) {
   if (downs.length) msgs.push(['warn', `Smaller van used (not enough of the right size; given to the routes with the fewest packages): ${downs.join('; ')}`]);
   if (noType.length) msgs.push(['warn', `Couldn't tell the vehicle type for: ${noType.join(', ')} (no van assigned)`]);
   if (!state.centroids && rows.some((r) => r.van)) msgs.push(['warn', 'Without route locations, W (chains) vans were not reserved for winter routes.']);
+  if (sizeMode) {
+    msgs.push(['', `📦 Van plan: biggest van → biggest route, by ${sizeBy === 'ft³' ? 'cubic feet of packages' : 'package count (no package sizes in this pull)'}; ` +
+      'service types set aside, except AMXL routes keep box trucks. Untick "Biggest van → biggest route" above the tabs to follow the service types again.']);
+  }
+  if (dotMsg) msgs.unshift(dotMsg);
   return msgs;
 }
 
@@ -1443,11 +1588,11 @@ function renderMain() {
   alertsEl.innerHTML = '';
   const sel = $('date').value;
   const add = (cls, text) => {
-    if (cls === 'alert' || cls === 'kf') { // banners at the top; text is pre-escaped HTML
+    if (cls === 'alert' || cls === 'kf' || cls === 'dot') { // banners at the top; text is pre-escaped HTML
       const key = ackKey(text);
       const acked = isAcked(sel, key);
       const div = document.createElement('div');
-      div.className = (cls === 'kf' ? 'alert kf-banner' : 'alert') + (acked ? ' acked' : '');
+      div.className = (cls === 'kf' ? 'alert kf-banner' : cls === 'dot' ? 'alert dot-banner' : 'alert') + (acked ? ' acked' : '');
       div.dataset.ack = key;
       div.innerHTML = `<input type="checkbox" class="ack-box" title="Read: tick to fold this away (untick to show it in full again)"${acked ? ' checked' : ''}>` +
         `<div class="alert-body">${text}</div>`;
@@ -1637,7 +1782,7 @@ document.addEventListener('drop', (e) => { e.preventDefault(); if (e.dataTransfe
 $('filePicker').addEventListener('change', (e) => { handleFiles([...e.target.files], pickerHint); e.target.value = ''; });
 
 function clearFiles() {
-  state.routes = state.schedule = state.built = state.centroids = state.vehicles = state.vehicleError = null;
+  state.routes = state.schedule = state.built = state.centroids = state.stops = state.vehicles = state.vehicleError = null;
   for (const b of [$('dropRoutes'), $('dropSchedule')]) {
     b.classList.remove('ok');
     b.querySelector('span').textContent = 'Drop CSV/XLSX here or click';
@@ -1683,7 +1828,7 @@ async function pullCortex(date) {
   clearFiles();
   loadSharedLock(date); // re-read: the other run may have been on another computer since
   setPull('busy', `Pulling ${date} from Cortex…`);
-  const resp = await askExtension(date, (text) => { if (my === pullSeq) setPull('busy', text); });
+  const resp = await askExtension(date, (text) => { if (my === pullSeq) setPull('busy', text); }, 'stops');
   if (my !== pullSeq) return; // a newer date was picked meanwhile
   if (!resp || !resp.ok) {
     setPull('err', `Couldn't pull ${date}: ${(resp && resp.error) || 'no answer from the extension'}`);
@@ -1704,6 +1849,9 @@ const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', m
 async function useFiles(files) {
   const cents = files.map((f) => f.centroids).find(Array.isArray);
   state.centroids = cents ? new Map(cents.map((c) => [c.route, { lat: c.lat, lon: c.lon }])) : null;
+  // Each route's stops (extension 2.4.0+): [lat, lon] rounded to ~1 km, and the cubic feet of its packages.
+  const stops = files.map((f) => f.stops).find(Array.isArray);
+  state.stops = stops ? new Map(stops.filter((s) => s && s.route).map((s) => [s.route, { pts: s.pts || [], cuft: s.cuft, pkgs: s.pkgs, sized: s.sized }])) : null;
   const fleet = files.map((f) => f.vehicles).find((v) => v);
   state.vehicles = Array.isArray(fleet) ? fleet : null;
   state.vehicleError = fleet && fleet.error ? fleet.error : null;
@@ -2093,6 +2241,14 @@ $('reloadDrivers').onclick = loadDrivers;
 // "Lock these new C0 + AMXL vans" (a button in the red unlocked banner); clicking it again
 // goes back to the locked vans.
 $('c0Lock').onclick = () => { state.keepC0 = !state.keepC0; render(); };
+// Van plan switch: biggest van → biggest route, or each route's service type. Locked vans
+// stay where they are either way.
+$('sizeMode').onchange = () => {
+  state.vanMode = $('sizeMode').checked ? 'size' : 'service';
+  try { localStorage.setItem(VAN_MODE_KEY, state.vanMode); } catch (e) { /* this session only */ }
+  render();
+};
+if (TEST_COPY) $('testCopy').classList.remove('hidden');
 $('alerts').addEventListener('change', (e) => {
   const box = e.target.closest('.ack-box');
   if (!box) return;

@@ -4,9 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Build Route Sheet</title>
-<link rel="stylesheet" href="app.css?v=2.19.3">
+<link rel="stylesheet" href="app.css?v=2.20.0">
 </head>
 <body>
+<div class="test-copy hidden" id="testCopy">TEST COPY (this computer only): nothing is saved to the drivers sheet, and van locks are ignored, so every van is planned fresh.</div>
 <header>
   <h1>Build Route Sheet</h1>
   <div class="row">
@@ -23,7 +24,7 @@
     <button type="button" class="secondary" id="histBtn" aria-haspopup="true" aria-expanded="false" title="Earlier pulls from today and the 2 days before: open one again without asking Cortex">🕘 History ▾</button>
     <div class="hist-menu hidden" id="histMenu"></div>
   </div>
-  <span class="app-version" title="App version">v2.19.3</span>
+  <span class="app-version" title="App version">v2.20.0</span>
 </header>
 <dialog id="fleetDlg" class="fleet-dlg">
   <div class="fleet-head">
@@ -43,6 +44,10 @@
     <div class="lock-bar hidden" id="lockBar">
       <button id="c0Lock" class="lock-switch on" title="Cycle 0 and AMXL (XL route) vans are saved (in the drivers sheet's VAN LOCKS tab, and on this computer) the first time they're planned for a date. Later runs that day keep them and never give them to another route. Click to unlock and plan them from scratch (nothing is saved until you lock again)."></button>
       <button id="c1Lock" class="lock-switch off"></button>
+      <label class="mode-switch" id="sizeModeWrap" title="Ticked: routes are ranked by the cubic feet of their packages and the biggest route gets the biggest van (step van, then CDV 16 / 14 / 12, then Extra Large ...), skipping vans the driver can't take (step vans need SV). Service types are set aside, except AMXL routes keep box trucks. Locked vans stay where they are. Unticked: each route gets the van its service type calls for.">
+        <input type="checkbox" id="sizeMode">
+        <span>Biggest van → biggest route<small id="sizeModeNote">unticked: vans follow each route's service type</small></span>
+      </label>
     </div>
     <div class="tabs" id="tabs"></div>
     <div class="toolbar">
@@ -195,6 +200,6 @@
 
 </main>
 <script src="vendor/xlsx.full.min.js"></script>
-<script src="app.js?v=2.19.3"></script>
+<script src="app.js?v=2.20.0"></script>
 </body>
 </html>
