@@ -824,6 +824,9 @@ const isRescue = (id) => /r$/i.test(String(id).trim());
 const prettyServiceType = (s) => String(s || 'Unknown type').toLowerCase().replace(/_/g, ' ').replace(/w/g, (c) => c.toUpperCase());
 const anVan = (c) => (/^[AEIOU]/i.test(VAN_NAMES[c] || '') ? 'an ' : 'a ') + VAN_NAMES[c];
 const vanNum = (id) => parseInt(String(id).match(/\d+/) || ['0'], 10);
+// One physical vehicle = one van number: 309W, 309WR and 309 are the same van, whatever letters
+// Cortex has on it today (it can be renamed between the Cycle 0 and Cycle 1 runs).
+const vanKey = (id) => { const m = String(id).match(/\d+/); return m ? String(parseInt(m[0], 10)) : String(id).trim().toUpperCase(); };
 // Driver qualification each vehicle class needs (DRIVERS tab column C).
 const VAN_QUAL = { STEP: 'SV', BOX: 'XL' };
 // Box trucks and step vans are DOT regulated: marked DOT in the Special column.
@@ -1019,7 +1022,7 @@ function renderLockBar() {
 function assignVehicles(rows) {
   const msgs = [];
   state.spareVans = null;
-  for (const r of rows) { r.van = ''; r.vanNote = ''; r.vanFlag = ''; r.noChains = false; r.vanSub = ''; r.locked = false; r.lockedFrom = null; r.vanClass = routeVanClass(r.stc, r.cx); }
+  for (const r of rows) { r.van = ''; r.vanNote = ''; r.vanFlag = ''; r.noChains = false; r.vanSub = ''; r.locked = false; r.lockedFrom = null; r.lockRenamed = ''; r.vanClass = routeVanClass(r.stc, r.cx); }
   markDot(rows);
   const keep = state.keepC0;
   const cur = currentLock();
@@ -1057,14 +1060,24 @@ function assignVehicles(rows) {
     return msgs;
   }
   const all = state.vehicles.filter((v) => v.id);
-  const fleet = all
-    .filter((v) => v.status === 'ACTIVE' && v.operational === 'OPERATIONAL')
+  // The same van number listed twice (e.g. 309W and 309WR) is one vehicle: only one copy is
+  // planned. An operational copy wins; between two, the R (rescue / sweep) one, so it's held back.
+  const isOpV = (v) => v.status === 'ACTIVE' && v.operational === 'OPERATIONAL';
+  const oneEach = new Map();
+  for (const v of all) {
+    const k = vanKey(v.id), o = oneEach.get(k);
+    if (!o || (isOpV(v) && !isOpV(o)) || (isOpV(v) === isOpV(o) && isRescue(v.id) && !isRescue(o.id))) oneEach.set(k, v);
+  }
+  const dupNums = [...new Set(all.map((v) => vanKey(v.id)))].filter((k) => all.filter((v) => vanKey(v.id) === k).length > 1);
+  if (dupNums.length) msgs.push(['warn', `Same van number listed more than once in the fleet list, used as one van: ${dupNums.map((k) => all.filter((v) => vanKey(v.id) === k).map((v) => esc(v.id)).join(' = ')).join('; ')}`]);
+  const fleet = [...oneEach.values()]
+    .filter(isOpV)
     .map((v) => ({ ...v, cls: vehicleClass(v.serviceType), winter: /wr?$/i.test(v.id), rescue: isRescue(v.id), taken: false }))
     .sort((a, b) => vanNum(a.id) - vanNum(b.id) || a.id.localeCompare(b.id));
   // Rescue / sweep (R) vans stay out of every normal pass; see the last resort below.
   const pool = fleet.filter((v) => !v.rescue);
   const rescue = fleet.filter((v) => v.rescue);
-  const grounded = all.filter((v) => v.operational !== 'OPERATIONAL').length;
+  const grounded = [...oneEach.values()].filter((v) => v.operational !== 'OPERATIONAL').length;
 
   const smallOk = (r) => r.estMiles == null || r.estMiles < Number(settings.smallVanMiles);
   // W vans in the 300s go out first, before the lower-numbered W vans (018W, ...).
@@ -1100,19 +1113,21 @@ function assignVehicles(rows) {
   };
   // Locked vans (C0 / AMXL, then Cycle 1) go back on their routes before anything else is
   // planned, and are never handed to another route, even when that route has since been cancelled.
-  const held = [], lockGone = [];
+  const held = [], lockGone = [], lockDup = [];
   const lockedN = { 'C0 / AMXL': 0, 'Cycle 1': 0 };
   if (lockedVans.size) {
     const byCx = new Map(rows.map((r) => [r.cx, r]));
     for (const [cx, lk] of lockedVans) {
       const id = lk.id;
-      const v = fleet.find((x) => x.id === id);
+      // Matched by van number, so a van renamed since the lock (309W -> 309WR) is still this one.
+      const v = fleet.find((x) => vanKey(x.id) === vanKey(id));
       const r = byCx.get(cx);
       if (!r) { if (v) v.taken = true; held.push(`${cx} ${id}`); continue; }
-      if (v) give(r, v);
+      if (v && v.taken) { r.van = id; r.vanVehicle = { ...v, id }; r.vanFlag = 'warn'; lockDup.push(`${cx} ${id}`); }
+      else if (v) { give(r, v); if (v.id !== id) r.lockRenamed = id; }
       else {
         // Grounded or gone from the fleet list since: the driver still has the van.
-        const raw = all.find((x) => x.id === id);
+        const raw = all.find((x) => vanKey(x.id) === vanKey(id));
         r.van = id;
         r.vanVehicle = {
           id, cls: raw ? vehicleClass(raw.serviceType) : '', serviceType: raw ? raw.serviceType : '',
@@ -1130,11 +1145,15 @@ function assignVehicles(rows) {
   const up = (r) => VAN_FALLBACK[r.vanClass] || [];
   const need = rows.filter((r) => r.vanClass);
   // Winter routes first, so they get the W vans.
-  // Then the most packages first, so if a size runs out it's the small routes left over
-  // (they go in smaller vans below). A route with no package count is treated as big.
-  const pk = (r) => (typeof r.packages === 'number' ? r.packages : 1e9);
+  // Then the biggest routes first (cubic feet of packages; package count when the pull has no
+  // package sizes), so if a size runs out it's the small routes left over (they go in smaller
+  // vans below). A route with no package count is treated as big.
+  const vol = need.length > 0 && need.every((r) => r.cuft != null);
+  const sizeBy = vol ? 'ft³' : 'packages';
+  const size = (r) => (vol ? r.cuft : pkgCount(r));
+  const sizeTxt = (r) => (vol ? `${r.cuft} ft³` : `${r.packages === '' ? '?' : r.packages} pkgs`);
   const open = () => need.filter((r) => !r.van).sort((a, b) =>
-    (b.winterArea ? 1 : 0) - (a.winterArea ? 1 : 0) || pk(b) - pk(a));
+    (b.winterArea ? 1 : 0) - (a.winterArea ? 1 : 0) || size(b) - size(a) || pkgCount(b) - pkgCount(a));
   const isW = (v) => v.winter, notW = (v) => !v.winter, any = () => true;
   const sizeMode = state.vanMode === 'size';
   // Spare step vans stay near the station (stepVanMiles) or Grants Pass (gpStepMiles), going
@@ -1154,11 +1173,7 @@ function assignVehicles(rows) {
   // station or Grants Pass first; small vans only on short routes; W vans kept for the winter
   // routes, which pick first.
   const sizeRank = new Map();
-  let sizeBy = '';
   if (sizeMode) {
-    const vol = need.length > 0 && need.every((r) => r.cuft != null);
-    sizeBy = vol ? 'ft³' : 'packages';
-    const size = (r) => (vol ? r.cuft : pkgCount(r));
     need.filter((r) => r.vanClass !== 'BOX').sort((a, b) => size(b) - size(a) || pkgCount(b) - pkgCount(a))
       .forEach((r, i) => sizeRank.set(r, i + 1));
     const bySize = (list) => list.sort((a, b) => sizeRank.get(a) - sizeRank.get(b));
@@ -1183,8 +1198,8 @@ function assignVehicles(rows) {
   for (const r of open().filter((x) => x.winterArea)) { const v = pick(exact(r), isW, r, winterPool); if (v) give(r, v); }
   for (const r of open().filter((x) => x.winterArea)) { const v = pick(up(r), isW, r, winterPool); if (v) give(r, v, 'winter'); }
   // Step vans hold the most, so none sit spare: step-van routes get theirs first (SV
-  // drivers only). Any left over go to the biggest standard-van routes whose drivers are all
-  // SV (most packages first, never winter routes):
+  // drivers only, biggest routes first). Any left over go to the biggest standard-van routes
+  // whose drivers are all SV (most cubic feet first, never winter routes):
   //   1. near the station (stepVanMiles) or Grants Pass (gpStepMiles)
   //   2. anywhere else
   // A step van is never given to a driver who isn't SV; it stays spare instead.
@@ -1199,8 +1214,8 @@ function assignVehicles(rows) {
   tiers.forEach((ok, tier) => {
     if (!stepLeft()) return;
     const cand = open()
-      .filter((r) => VAN_SIZE[r.vanClass] && !r.winterArea && typeof r.packages === 'number' && ok(r))
-      .sort((a, b) => b.packages - a.packages);
+      .filter((r) => VAN_SIZE[r.vanClass] && !r.winterArea && (vol || typeof r.packages === 'number') && ok(r))
+      .sort((a, b) => size(b) - size(a) || pkgCount(b) - pkgCount(a));
     for (const r of cand) {
       const v = pick(['STEP'], any, r);
       if (!v) break;
@@ -1277,7 +1292,8 @@ function assignVehicles(rows) {
       }
     } else {
       notes.push(`${v.id}: ${VAN_NAMES[v.cls] || v.serviceType}${v.winter ? ', winter equipped (W)' : ''} — ${v.make || ''} ${v.model || ''}`.trim());
-      if (r.locked) notes.push(`🔒 Locked ${r.lockedFrom.what} van: kept from the ${lockTime(r.lockedFrom.from)} lock`);
+      if (r.locked) notes.push(`🔒 Locked ${r.lockedFrom.what} van: kept from the ${lockTime(r.lockedFrom.from)} lock` +
+        (r.lockRenamed ? ` (locked as ${r.lockRenamed}; same van number, now listed as ${v.id})` : ''));
       if (v.gone) { r.vanFlag = 'warn'; notes.push(`This van ${v.gone} in Cortex`); }
       if (r.rescueVan) {
         rescueUsed.push(`${r.cx} ${v.id}${v.cls !== r.vanClass ? ` (${VAN_NAMES[v.cls]} for ${VAN_NAMES[r.vanClass]})` : ''}`);
@@ -1293,8 +1309,8 @@ function assignVehicles(rows) {
         notes.push(`Calls for a step van, but ${whoNotQual(r, 'STEP')}, so the next biggest van`);
       } else if (r.vanSub === 'step') {
         const where = r.stepArea === 'station' ? 'near the station' : r.stepArea ? `near ${r.stepArea}` : 'outside the step van areas';
-        stepUps.push(`${r.cx} ${v.id} (${r.packages} pkgs, ${where})`);
-        notes.push(`Spare step van on one of the biggest routes ${where} (${r.packages} packages), driver SV` +
+        stepUps.push(`${r.cx} ${v.id} (${sizeTxt(r)}, ${where})`);
+        notes.push(`Spare step van on one of the biggest routes ${where} (${sizeTxt(r)}), driver SV` +
           (r.stepTier === 0 ? '' : '; no route near the station or Grants Pass left with an SV driver'));
         if (r.stepTier === 1) r.vanFlag = 'sub';
       } else if (r.vanSub) {
@@ -1353,7 +1369,7 @@ function assignVehicles(rows) {
     stc: STC_ABBR[v.cls] || prettyServiceType(v.serviceType),
     stcColor: clsColor(v.cls),
     type: VAN_NAMES[v.cls] || prettyServiceType(v.serviceType),
-    special: [v.rescue ? 'R' : '', v.winter ? '❄ W' : '', DOT_CLASSES.has(v.cls) ? 'DOT' : ''].filter(Boolean).join(' '),
+    special: [v.rescue ? 'R' : '', v.winter ? '❄' : '', DOT_CLASSES.has(v.cls) ? 'DOT' : ''].filter(Boolean).join(' '),
     vehicle: [v.make, v.model].filter(Boolean).join(' '),
     dot: DOT_CLASSES.has(v.cls), winter: v.winter, rescue: v.rescue,
   }));
@@ -1368,6 +1384,7 @@ function assignVehicles(rows) {
   if (n0) msgs.push(['', `🔒 ${n0} C0 / AMXL van${n0 === 1 ? '' : 's'} kept from the ${lockTime(c0Lock)} lock.`]);
   if (n1) msgs.push(['', `🔒 ${n1} Cycle 1 van${n1 === 1 ? '' : 's'} kept from the ${lockTime(c1Lock)} lock.`]);
   if (lockGone.length) msgs.push(['alert', `<b>⚠ Locked van now grounded or out of the fleet list</b> (kept on the route, check it): <span class="routes">${lockGone.map(esc).join(', ')}</span>`]);
+  if (lockDup.length) msgs.push(['alert', `<b>⚠ Same van number locked on two routes</b> (check which driver really has it): <span class="routes">${lockDup.map(esc).join(', ')}</span>`]);
   if (held.length) msgs.push(['warn', `Locked van${held.length === 1 ? '' : 's'} held back: the route is no longer in Cortex, so the van isn't given to anyone else: ${held.join(', ')}`]);
   if (keep) saveC0Lock(rows);
   if (short.size) {
@@ -1377,7 +1394,7 @@ function assignVehicles(rows) {
   if (rescueUsed.length) msgs.push(['alert', `<b>⚠ Rescue / sweep (R) van put on a route</b> — no other van was left: <span class="routes">${rescueUsed.map(esc).join('; ')}</span>`]);
   if (noChains.length) msgs.push(['alert', `<b>❄ Winter route${noChains.length === 1 ? '' : 's'} without a W (chains) van:</b> <span class="routes">${noChains.map(esc).join(', ')}</span>`]);
   if (qual.length) msgs.push(['alert', `<b>⚠ Driver not qualified for the vehicle</b> (step van needs SV, box truck needs XL in the DRIVERS tab): <span class="routes">${qual.map(esc).join('; ')}</span>`]);
-  if (stepUps.length) msgs.push(['', `Spare step vans on the biggest routes within ${settings.stepVanMiles} mi of the station or ${settings.gpStepMiles} mi of Grants Pass (SV drivers only): ${stepUps.join('; ')}`]);
+  if (stepUps.length) msgs.push(['', `Spare step vans on the biggest routes (by ${sizeBy === 'ft³' ? 'cubic feet' : 'package count'}) within ${settings.stepVanMiles} mi of the station or ${settings.gpStepMiles} mi of Grants Pass (SV drivers only): ${stepUps.join('; ')}`]);
   if (!state.centroids && stepUps.length) msgs.push(['warn', 'Without route locations, spare step vans went to the biggest routes anywhere.']);
   if (subs.length) msgs.push(['warn', `Bigger van used (the right size ran out, or a winter route needed a W van): ${subs.join('; ')}`]);
   if (farUps.length) msgs.push(['', `Small-van routes over ~${settings.smallVanMiles} mi given a bigger van (estimated miles): ${farUps.join('; ')}`]);
@@ -1800,7 +1817,7 @@ $('clearFiles').onclick = clearFiles;
 // "Export schedule", catches the two .xlsx files (and route locations) and sends them back
 // through its bridge script with window.postMessage.
 let bridgeSeq = 0;
-function askExtension(date, onProgress, what) {
+function askExtension(date, onProgress, what, skip) {
   return new Promise((resolve) => {
     const id = `pull${Date.now()}_${bridgeSeq++}`;
     const onMsg = (ev) => {
@@ -1810,7 +1827,7 @@ function askExtension(date, onProgress, what) {
       if (m.type === 'result') { window.removeEventListener('message', onMsg); resolve(m); }
     };
     window.addEventListener('message', onMsg);
-    window.postMessage({ source: 'brs-app', type: 'pullCortex', id, date, what }, location.origin);
+    window.postMessage({ source: 'brs-app', type: 'pullCortex', id, date, what, skip: skip || [] }, location.origin);
   });
 }
 function setPull(kind, text) {
@@ -1825,19 +1842,40 @@ function b64ToBytes(b64) {
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
 }
+// Routes whose vans are locked (C0 + AMXL, and Cycle 1 once locked) are planned for the day,
+// so their stops aren't opened in Cortex again: they come from this date's last run on this
+// computer. Returns { skip: [route codes], kept: [their saved stops] }.
+function keptStops(date) {
+  const out = { skip: [], kept: [] };
+  try {
+    const cur = lockDate() === date ? currentLock() : null;
+    if (!cur) return out;
+    const locked = new Set([...Object.keys((c0Of(cur) || {}).vans || {}), ...Object.keys((c1Of(cur) || {}).vans || {})]);
+    const last = (JSON.parse(localStorage.getItem(RUN_KEY) || '{}') || {})[date];
+    const saved = last && (last.files || []).map((f) => f.stops).find(Array.isArray);
+    for (const s of saved || []) {
+      if (s && s.route && locked.has(s.route) && Array.isArray(s.pts)) { out.skip.push(s.route); out.kept.push(s); }
+    }
+  } catch (e) { /* nothing kept: every route is read */ }
+  return out;
+}
 let pullSeq = 0;
 async function pullCortex(date) {
   if (!HAS_EXTENSION() || !date) return;
   const my = ++pullSeq;
+  const { skip, kept } = keptStops(date); // before clearFiles: it needs this date's schedule
   clearFiles();
   loadSharedLock(date); // re-read: the other run may have been on another computer since
   setPull('busy', `Pulling ${date} from Cortex…`);
-  const resp = await askExtension(date, (text) => { if (my === pullSeq) setPull('busy', text); }, 'stops');
+  const resp = await askExtension(date, (text) => { if (my === pullSeq) setPull('busy', text); }, 'stops', skip);
   if (my !== pullSeq) return; // a newer date was picked meanwhile
   if (!resp || !resp.ok) {
     setPull('err', `Couldn't pull ${date}: ${(resp && resp.error) || 'no answer from the extension'}`);
     return;
   }
+  // The locked routes' stops from the earlier run go back in, so this run is complete too.
+  const got = (resp.files || []).map((f) => f.stops).find(Array.isArray);
+  if (got) { const have = new Set(got.map((s) => s.route)); for (const s of kept) if (!have.has(s.route)) got.push(s); }
   const at = new Date().toISOString();
   saveRun(date, resp.files, at);
   addHistory(date, at, resp.files, 'here');

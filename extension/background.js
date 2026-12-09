@@ -28,7 +28,8 @@ chrome.action.onClicked.addListener(async () => {
 // {type:'result', ok, files | phones | error} out. what = 'phones' only reads the drivers
 // on each route and their work phone numbers (the end-of-day "Final" check); what = 'fleet'
 // only reads the fleet list (the app's Fleet popup); anything else is the normal two-file pull,
-// and what = 'stops' also reads every route's stops (winter passes, cubic feet; ~1.5 s a route).
+// and what = 'stops' also reads every route's stops (winter passes, cubic feet; ~1.5 s a route,
+// two at a time), except the routes listed in skip.
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'pullCortex') return;
   let open = true;
@@ -41,18 +42,18 @@ chrome.runtime.onConnect.addListener((port) => {
       ? pullPhones(msg.date, progress).then((phones) => ({ type: 'result', ok: true, phones }))
       : what === 'fleet'
         ? pullFleet(msg.date, progress).then((vehicles) => ({ type: 'result', ok: true, vehicles }))
-        : pull(msg && msg.date, progress, what === 'stops').then((files) => ({ type: 'result', ok: true, files }));
+        : pull(msg && msg.date, progress, what === 'stops', Array.isArray(msg && msg.skip) ? msg.skip.map(String) : []).then((files) => ({ type: 'result', ok: true, files }));
     job.then(send)
       .catch((e) => send({ type: 'result', ok: false, error: e.message }));
   });
 });
 
-async function pull(date, progress, withStops) {
+async function pull(date, progress, withStops, skip) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date))) throw new Error('bad date ' + date);
   progress(`Opening Cortex for ${date}…`);
   let done = 0;
   const step = async (kind) => {
-    const f = await grab(kind, date, kind === 'routes' && withStops ? progress : null);
+    const f = await grab(kind, date, kind === 'routes' && withStops ? progress : null, skip);
     done++;
     // With stops, the routes tab finishes last and reports its own progress.
     if (!withStops || kind === 'routes') progress(done === 1 ? 'Got one file, waiting for the other…' : 'Building the sheet…');
@@ -77,7 +78,7 @@ async function pullFleet(date, progress) {
 }
 
 // stopsProgress: only for the routes tab, when the app asked for each route's stops too.
-async function grab(kind, date, stopsProgress) {
+async function grab(kind, date, stopsProgress, skip) {
   const url = kind !== 'dispatch'
     ? `${CORTEX}operations/execution/dv/routes?selectedDay=${date}&serviceAreaId=${SERVICE_AREA}&brs=1`
     : `${CORTEX}dispatch?serviceAreaId=${SERVICE_AREA}&date=${date}`;
@@ -98,48 +99,112 @@ async function grab(kind, date, stopsProgress) {
     const r = res && res.result;
     if (!r) throw new Error(`${label}: no result from the Cortex page`);
     if (r.error) throw new Error(`${label}: ${r.error}`);
-    if (stopsProgress) r.stops = await readStops(tab.id, date, stopsProgress);
+    if (stopsProgress) r.stops = await readStops(tab.id, date, stopsProgress, skip, url);
     return r;
   } finally {
     chrome.tabs.remove(tab.id).catch(() => {});
   }
 }
 
-// Opens each route's own page in the (already loaded) routes tab, a few routes per call so
-// the app can show progress; cortex-hook.js boils each route-details answer down. Returns
-// [{ route, pts, cuft, pkgs, sized }], or null if Cortex didn't give any.
-async function readStops(tabId, date, progress) {
-  const run = async (args) => {
-    const [res] = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: pageStops, args });
+// How many routes are read at the same time: one Cortex tab each. Kept low so Cortex isn't
+// pushed hard; if the extra tab fails, the routes tab finishes the rest on its own.
+const STOP_TABS = 2;
+
+// Opens each route's own page in Cortex, a few routes per call so the app can show progress;
+// cortex-hook.js boils each route-details answer down. Routes named in skip (the app already
+// has them from today's earlier run: their vans are locked) aren't opened. Returns
+// [{ route, pts, cuft, pkgs, sized }] (empty when every route was skipped), or null if
+// Cortex didn't give any.
+async function readStops(tabId, date, progress, skip, url) {
+  const run = async (tab, func, args) => {
+    const [res] = await chrome.scripting.executeScript({ target: { tabId: tab }, world: 'MAIN', func, args });
     return res && res.result;
   };
-  let at = 0, total = 1;
-  while (at < total) {
-    const r = await run([date, at, 6]);
-    if (!r || r.error) return null;
-    ({ next: at, total } = r);
-    progress(`Reading each route's stops in Cortex (winter passes, package sizes): ${at} of ${total}…`);
+  const list = await run(tabId, pageStopIds, [date, skip || []]).catch(() => null);
+  if (!list || list.error) return null;
+  const queue = [...list.ids], total = queue.length;
+  let done = 0;
+  const kept = list.skipped ? ` (${list.skipped} kept from earlier today)` : '';
+  const say = () => progress(`Reading each route's stops in Cortex, ${STOP_TABS} at a time (winter passes, package sizes): ${done} of ${total}${kept}…`);
+  say();
+  // Each tab takes the next few routes from the shared queue; a failed call hands its routes back.
+  const work = async (tab) => {
+    while (queue.length) {
+      const chunk = queue.splice(0, 3);
+      const r = await run(tab, pageStops, [chunk]).catch(() => null);
+      if (!r || r.error) { queue.unshift(...chunk); return false; }
+      done += chunk.length;
+      say();
+    }
+    return true;
+  };
+  const helpers = [], busy = [];
+  let finished = false;
+  const helper = async () => {
+    const t = await chrome.tabs.create({ url, active: false });
+    helpers.push(t.id);
+    if (finished) { chrome.tabs.remove(t.id).catch(() => {}); return; }
+    await waitForLoad(t.id, 60000);
+    const ok = await run(t.id, pageReady, []).catch(() => null);
+    if (!ok || !ok.ready || finished || !queue.length) return;
+    const w = work(t.id);
+    busy.push(w);
+    await w;
+  };
+  try {
+    if (total > 3) for (let i = 1; i < STOP_TABS; i++) helper().catch(() => {});
+    await work(tabId);
+    // The routes tab has run out of routes: wait only for a helper tab still reading some (a
+    // helper still loading is left behind), then finish anything a helper handed back.
+    await Promise.all(busy);
+    if (queue.length) await work(tabId);
+    finished = true;
+    const seen = new Map();
+    for (const tab of [tabId, ...helpers]) {
+      const all = await run(tab, pageStopsRead, []).catch(() => null);
+      for (const s of (all && all.stops) || []) if (!seen.has(s.route)) seen.set(s.route, s);
+    }
+    const stops = [...seen.values()];
+    return stops.length || !total ? stops : null;
+  } finally {
+    finished = true;
+    for (const id of helpers) chrome.tabs.remove(id).catch(() => {});
   }
-  const all = await run([date, -1, 0]);
-  return all && all.stops && all.stops.length ? all.stops : null;
 }
 
 // Runs inside the Cortex routes page (page's own JS world). Must be self-contained.
-// from = -1: returns everything read so far.
-async function pageStops(date, from, count) {
+// The route ids to open for the date, leaving out the route codes in skip.
+async function pageStopIds(date, skip) {
+  try {
+    if (!window.__brsStops) return { error: 'the extension could not watch the routes page' };
+    const s = (window.__brsRouteSummaries || []).filter((x) => x.url.includes('localDate=' + date)).pop();
+    if (!s) return { error: 'no routes' };
+    const all = (JSON.parse(s.text).rmsRouteSummaries || []).filter((r) => r.routeId && r.routeCode);
+    const ids = all.filter((r) => !skip.includes(r.routeCode)).map((r) => r.routeId);
+    return { ids, skipped: all.length - ids.length };
+  } catch (e) {
+    return { error: e.message };
+  }
+}
+
+// Runs inside an extra Cortex routes tab: waits until the page's own app has started
+// (it has asked for the route list), so its router can open routes.
+async function pageReady() {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const end = Date.now() + 30000;
+  while (Date.now() < end) {
+    if (window.__brsStops && (window.__brsRouteSummaries || []).length) { await sleep(1000); return { ready: true }; }
+    await sleep(250);
+  }
+  return { ready: false };
+}
+
+// Runs inside a Cortex routes tab: opens each route in ids in turn.
+async function pageStops(ids) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   try {
     if (!window.__brsStops) return { error: 'the extension could not watch the routes page' };
-    if (from < 0) return { stops: Object.values(window.__brsStops).filter((s) => s && s.route) };
-    if (!window.__brsStopRoutes) {
-      const s = (window.__brsRouteSummaries || []).filter((x) => x.url.includes('localDate=' + date)).pop();
-      if (!s) return { error: 'no routes' };
-      window.__brsStopRoutes = (JSON.parse(s.text).rmsRouteSummaries || []).filter((r) => r.routeId && r.routeCode).map((r) => r.routeId);
-    }
-    const ids = window.__brsStopRoutes;
-    const end = Math.min(ids.length, from + count);
-    for (let i = from; i < end; i++) {
-      const id = ids[i];
+    for (const id of ids) {
       if (window.__brsStops[id]) continue;
       // The page's own router opens the route (its data requests are signed by the page).
       history.pushState({}, '', '/operations/execution/dv/routes/' + encodeURIComponent(id) + location.search);
@@ -147,10 +212,15 @@ async function pageStops(date, from, count) {
       const until = Date.now() + 15000;
       while (!window.__brsStops[id] && Date.now() < until) await sleep(150);
     }
-    return { next: end, total: ids.length };
+    return { ok: true };
   } catch (e) {
     return { error: e.message };
   }
+}
+
+// Runs inside a Cortex routes tab: everything it has read.
+function pageStopsRead() {
+  return { stops: Object.values(window.__brsStops || {}).filter((s) => s && s.route) };
 }
 
 function waitForLoad(tabId, ms) {

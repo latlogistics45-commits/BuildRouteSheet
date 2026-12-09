@@ -35,6 +35,6 @@
     port.onDisconnect.addListener(() => {
       if (!done) reply({ id: m.id, type: 'result', ok: false, error: 'the extension stopped before finishing; try again' });
     });
-    port.postMessage({ date: m.date, what: m.what });
+    port.postMessage({ date: m.date, what: m.what, skip: m.skip });
   });
 })();
