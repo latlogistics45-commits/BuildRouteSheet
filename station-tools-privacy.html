@@ -11,49 +11,71 @@
 </head>
 <body>
 <h1>Station Tools: Privacy Policy</h1>
-<p>Last updated: December 12, 2026</p>
+<p>Last updated: December 12, 2026 (version 0.3.0)</p>
 
-<p>Station Tools is a Chrome extension for delivery station staff who use the Amazon Logistics website
-(logistics.amazon.com). It contains three tools: Build Route Sheet, Route Progress and TBA Sweep. It is independent
-and is not affiliated with or endorsed by Amazon.</p>
+<p>Station Tools is a Chrome extension made by Latitude Logistics LLC for its own delivery station staff. It contains
+four tools: Schedule, Build Route Sheet, Route Progress and TBA Sweep. It is independent and is not affiliated with or
+endorsed by Amazon or Paycom.</p>
+
+<h2>Who can use it</h2>
+<p>The tools that share data work only after you sign in with a Google account, and the station's database accepts
+only the Google accounts Latitude Logistics has approved. Anyone else who signs in can't read or change anything.</p>
 
 <h2>What it reads</h2>
 <ul>
+  <li><b>Your Google account's name and email address</b>, when you sign in, to check that you are on the station's
+    list and to show who made each change.</li>
   <li><b>Amazon Logistics pages (logistics.amazon.com), under your own login.</b> The tools open or read the Routes,
-    Dispatch, itinerary and route pages for your station. They read what those pages already show you: routes, stop
-    progress, planned and projected times, drivers' names, sign-in times and breaks, drivers' work phone numbers,
-    package tracking IDs, tote and driver aid numbers, rounded stop locations and package sizes.</li>
+    Dispatch, itinerary, route and weekly scheduling pages for your station. They read what those pages already show
+    you: routes, stop progress, planned and projected times, drivers' names, sign-in times and breaks, drivers' work
+    phone numbers, package tracking IDs, tote and driver aid numbers, rounded stop locations, package sizes, and how
+    many work blocks are scheduled and rostered each day.</li>
+  <li><b>Paycom (paycomonline.net), under your own login.</b> The Schedule tool uses Paycom's own Schedule Dashboard
+    export, in a Paycom tab you are already logged in to, to read the week's schedule: employees' names, shift codes,
+    shift times, schedule comments and time off. It never sees or stores your Paycom password.</li>
   <li><b>A Google Sheet chosen by the station</b>, for drivers' preferred names (Build Route Sheet).</li>
 </ul>
 
 <h2>Where the data goes</h2>
 <ul>
-  <li>Almost everything stays in your browser. Route Progress keeps its checks, recaps and settings in the
-    extension's storage on your computer. Build Route Sheet keeps its settings, phone numbers and van choices in
-    the browser on your computer.</li>
-  <li><b>The station's own Google Apps Script (optional).</b> If the station sets one up in Build Route Sheet's
-    settings, the van assignments for a date are saved to it so every station computer shows the same vans. If a
-    shared-run password is also set, each finished route sheet, including drivers' names and work phone numbers, is
-    saved there too, so other station computers can open it. That script and its Google Sheet belong to the
-    station, not to the developer.</li>
+  <li><b>The station's shared database.</b> When you are signed in, the following is saved to Latitude Logistics'
+    own Google Firebase (Cloud Firestore) database, so every approved station computer sees the same thing:
+    <ul>
+      <li>Schedule: the week's shifts from Paycom, who has been ticked as rostered, notes, call-out status, on-call
+        additions, the daily Cortex rostered counts and the tool's settings.</li>
+      <li>Route Progress: the results of each check, pre-plans, end-of-day recaps and settings.</li>
+      <li>Build Route Sheet: each finished route sheet (including drivers' names and work phone numbers), the Final
+        phone check, locked van assignments, settings and which notices were marked as read.</li>
+    </ul>
+    Each change is saved with the name or email of the person who made it. Google runs the database as a service
+    provider to Latitude Logistics. The data is used only for running the station.</li>
+  <li><b>Your computer.</b> The tools also keep a copy of their data and your display choices (sorting, filters) in
+    the extension's storage in your browser.</li>
+  <li><b>The station's own Google Apps Script</b> is used only by the separate web copy of Build Route Sheet, not by
+    this extension.</li>
   <li><b>OpenStreetMap.</b> TBA Sweep's "Map of stops" loads street-map images from tile.openstreetmap.org. Those
     requests contain only the map area and zoom level, never addresses, names or package details.</li>
-  <li>Nothing is sent to the developer. The extension does not sell or share data, use it for advertising,
-    credit or lending decisions, or use it for anything other than these station tools.</li>
+  <li>The extension does not sell or share data with anyone else, use it for advertising, credit or lending
+    decisions, or use it for anything other than these station tools.</li>
 </ul>
 
 <h2>Permissions</h2>
 <ul>
+  <li><b>identity:</b> to sign in with your Google account for the shared database.</li>
   <li><b>Access to logistics.amazon.com:</b> to open and read the station's pages listed above.</li>
-  <li><b>scripting:</b> to read those pages and to click their export buttons, and to show the TBA Sweep panel.</li>
-  <li><b>tabs:</b> to open and close the background Cortex tabs and check that you are logged in.</li>
-  <li><b>alarms, background, notifications:</b> to run Route Progress checks at the times you set and tell you the
+  <li><b>Access to paycomonline.net:</b> to run the Schedule Dashboard export in your logged-in Paycom tab.</li>
+  <li><b>scripting:</b> to read those pages, click their export buttons, and show the TBA Sweep panel.</li>
+  <li><b>tabs:</b> to open and close the background Cortex tabs, find your Paycom and Cortex tabs, and check that you
+    are logged in.</li>
+  <li><b>alarms, background, notifications:</b> to run Route Progress checks at the set times and tell you the
     result.</li>
-  <li><b>storage:</b> to keep settings and saved checks on your computer.</li>
+  <li><b>storage:</b> to keep settings and the local copy of the data on your computer.</li>
 </ul>
 
-<h2>Removing data</h2>
-<p>Removing the extension from Chrome deletes everything it stored on your computer.</p>
+<h2>Keeping and removing data</h2>
+<p>Removing the extension from Chrome deletes everything it stored on your computer. Data in the station's shared
+database is kept until Latitude Logistics deletes it. To ask for data about you to be corrected or deleted, contact
+the station manager or use the link below.</p>
 
 <h2>Contact</h2>
 <p>Questions: open an issue at
