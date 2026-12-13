@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Station Tools: Privacy Policy</title>
+<style>
+  body { font: 15px/1.55 Roboto, "Segoe UI", Arial, sans-serif; color: #1f2328; max-width: 760px; margin: 40px auto; padding: 0 20px; }
+  h1 { font-size: 24px; } h2 { font-size: 17px; margin-top: 28px; }
+</style>
+</head>
+<body>
+<h1>Station Tools: Privacy Policy</h1>
+<p>Last updated: December 12, 2026</p>
+
+<p>Station Tools is a Chrome extension for delivery station staff who use the Amazon Logistics website
+(logistics.amazon.com). It contains three tools: Build Route Sheet, Route Progress and TBA Sweep. It is independent
+and is not affiliated with or endorsed by Amazon.</p>
+
+<h2>What it reads</h2>
+<ul>
+  <li><b>Amazon Logistics pages (logistics.amazon.com), under your own login.</b> The tools open or read the Routes,
+    Dispatch, itinerary and route pages for your station. They read what those pages already show you: routes, stop
+    progress, planned and projected times, drivers' names, sign-in times and breaks, drivers' work phone numbers,
+    package tracking IDs, tote and driver aid numbers, rounded stop locations and package sizes.</li>
+  <li><b>A Google Sheet chosen by the station</b>, for drivers' preferred names (Build Route Sheet).</li>
+</ul>
+
+<h2>Where the data goes</h2>
+<ul>
+  <li>Almost everything stays in your browser. Route Progress keeps its checks, recaps and settings in the
+    extension's storage on your computer. Build Route Sheet keeps its settings, phone numbers and van choices in
+    the browser on your computer.</li>
+  <li><b>The station's own Google Apps Script (optional).</b> If the station sets one up in Build Route Sheet's
+    settings, the van assignments for a date are saved to it so every station computer shows the same vans. If a
+    shared-run password is also set, each finished route sheet, including drivers' names and work phone numbers, is
+    saved there too, so other station computers can open it. That script and its Google Sheet belong to the
+    station, not to the developer.</li>
+  <li><b>OpenStreetMap.</b> TBA Sweep's "Map of stops" loads street-map images from tile.openstreetmap.org. Those
+    requests contain only the map area and zoom level, never addresses, names or package details.</li>
+  <li>Nothing is sent to the developer. The extension does not sell or share data, use it for advertising,
+    credit or lending decisions, or use it for anything other than these station tools.</li>
+</ul>
+
+<h2>Permissions</h2>
+<ul>
+  <li><b>Access to logistics.amazon.com:</b> to open and read the station's pages listed above.</li>
+  <li><b>scripting:</b> to read those pages and to click their export buttons, and to show the TBA Sweep panel.</li>
+  <li><b>tabs:</b> to open and close the background Cortex tabs and check that you are logged in.</li>
+  <li><b>alarms, background, notifications:</b> to run Route Progress checks at the times you set and tell you the
+    result.</li>
+  <li><b>storage:</b> to keep settings and saved checks on your computer.</li>
+</ul>
+
+<h2>Removing data</h2>
+<p>Removing the extension from Chrome deletes everything it stored on your computer.</p>
+
+<h2>Contact</h2>
+<p>Questions: open an issue at
+<a href="https://github.com/latlogistics45-commits/BuildRouteSheet/issues">github.com/latlogistics45-commits/BuildRouteSheet/issues</a>.</p>
+</body>
+</html>
