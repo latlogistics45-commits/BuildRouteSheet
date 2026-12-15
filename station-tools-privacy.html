@@ -11,15 +11,15 @@
 </head>
 <body>
 <h1>Station Tools: Privacy Policy</h1>
-<p>Last updated: December 12, 2026 (version 0.3.0)</p>
+<p>Last updated: December 14, 2026 (version 0.5.0)</p>
 
 <p>Station Tools is a Chrome extension made by Latitude Logistics LLC for its own delivery station staff. It contains
-four tools: Schedule, Build Route Sheet, Route Progress and TBA Sweep. It is independent and is not affiliated with or
+six tools: Schedule, Build Route Sheet, Route Progress, TBA Sweep, OKAMI and Work Hour Compliance. It is independent and is not affiliated with or
 endorsed by Amazon or Paycom.</p>
 
 <h2>Who can use it</h2>
 <p>The tools that share data work only after you sign in with a Google account, and the station's database accepts
-only the Google accounts Latitude Logistics has approved. Anyone else who signs in can't read or change anything.</p>
+only the Google accounts Latitude Logistics has approved, each only for the tools the station has given them. Anyone else who signs in can't read or change anything.</p>
 
 <h2>What it reads</h2>
 <ul>
@@ -29,10 +29,15 @@ only the Google accounts Latitude Logistics has approved. Anyone else who signs 
     Dispatch, itinerary, route and weekly scheduling pages for your station. They read what those pages already show
     you: routes, stop progress, planned and projected times, drivers' names, sign-in times and breaks, drivers' work
     phone numbers, package tracking IDs, tote and driver aid numbers, rounded stop locations, package sizes, and how
-    many work blocks are scheduled and rostered each day.</li>
+    many work blocks are scheduled and rostered each day, the station's weekly route targets (Route commitments), and the
+    compliance dashboard's Work hour table: each driver's hours per day, 7-day totals and Cortex's own notes such as a
+    missing punch.</li>
   <li><b>Paycom (paycomonline.net), under your own login.</b> The Schedule tool uses Paycom's own Schedule Dashboard
     export, in a Paycom tab you are already logged in to, to read the week's schedule: employees' names, shift codes,
-    shift times, schedule comments and time off. It never sees or stores your Paycom password.</li>
+    shift times, schedule comments and time off. Work Hour Compliance runs Paycom's own Punch Audit report (the last 14
+    days) the same way: employees' names, employee codes, pay class and department, and each punch (clock in, lunch out,
+    lunch back, clock out) with who changed it and any comment. The report is saved to your Downloads folder, as when you
+    download it yourself, and read back from Paycom in that same tab. It never sees or stores your Paycom password.</li>
   <li><b>A Google Sheet chosen by the station</b>, for drivers' preferred names (Build Route Sheet).</li>
 </ul>
 
@@ -46,6 +51,10 @@ only the Google accounts Latitude Logistics has approved. Anyone else who signs 
       <li>Route Progress: the results of each check, pre-plans, end-of-day recaps and settings.</li>
       <li>Build Route Sheet: each finished route sheet (including drivers' names and work phone numbers), the Final
         phone check, locked van assignments, settings and which notices were marked as read.</li>
+      <li>OKAMI: each update of the weekly route targets, the numbers staff type in for each week, and notes.</li>
+      <li>Work Hour Compliance: the Cortex Work hour data and Paycom punches (kept 35 days), the compliance rules,
+        which Paycom and Slack names belong to which driver, which reminders were sent and which alerts were
+        acknowledged.</li>
     </ul>
     Each change is saved with the name or email of the person who made it. Google runs the database as a service
     provider to Latitude Logistics. The data is used only for running the station.</li>
@@ -53,6 +62,9 @@ only the Google accounts Latitude Logistics has approved. Anyone else who signs 
     the extension's storage in your browser.</li>
   <li><b>The station's own Google Apps Script</b> is used only by the separate web copy of Build Route Sheet, not by
     this extension.</li>
+  <li><b>Slack, only if you connect it.</b> Work Hour Compliance can send a missing-punch reminder as a direct message
+    from your own Slack account to the driver, only when you click Send and confirm it. It reads your workspace's member
+    list (names) to find the right person. Your Slack sign-in stays in this browser on your computer.</li>
   <li><b>OpenStreetMap.</b> TBA Sweep's "Map of stops" loads street-map images from tile.openstreetmap.org. Those
     requests contain only the map area and zoom level, never addresses, names or package details.</li>
   <li>The extension does not sell or share data with anyone else, use it for advertising, credit or lending
@@ -63,12 +75,13 @@ only the Google accounts Latitude Logistics has approved. Anyone else who signs 
 <ul>
   <li><b>identity:</b> to sign in with your Google account for the shared database.</li>
   <li><b>Access to logistics.amazon.com:</b> to open and read the station's pages listed above.</li>
-  <li><b>Access to paycomonline.net:</b> to run the Schedule Dashboard export in your logged-in Paycom tab.</li>
+  <li><b>Access to paycomonline.net:</b> to run the Schedule Dashboard export and the Punch Audit report in your logged-in Paycom tab.</li>
   <li><b>scripting:</b> to read those pages, click their export buttons, and show the TBA Sweep panel.</li>
   <li><b>tabs:</b> to open and close the background Cortex tabs, find your Paycom and Cortex tabs, and check that you
     are logged in.</li>
   <li><b>alarms, background, notifications:</b> to run Route Progress checks at the set times and tell you the
     result.</li>
+  <li><b>downloads:</b> to know when Paycom's Punch Audit report has finished downloading, so Work Hour Compliance can read it.</li>
   <li><b>storage:</b> to keep settings and the local copy of the data on your computer.</li>
 </ul>
 
