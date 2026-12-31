@@ -11,11 +11,12 @@
 </head>
 <body>
 <h1>Station Tools: Privacy Policy</h1>
-<p>Last updated: December 29, 2026 (version 0.10.0)</p>
+<p>Last updated: December 30, 2026 (version 0.12.9)</p>
 
 <p>Station Tools is a Chrome extension made by Latitude Logistics LLC for the staff of its own delivery station. Its
 tools cover scheduling and rostering, daily route sheets and route counts, route progress and lunches, packages (last
-stops, returns and disputes), work-hour and timecard checks, scorecards and staff records, invoice checking, and the
+stops, returns and disputes), work-hour and timecard checks, scorecards and staff records, incidents and injuries,
+workers' compensation claims and separations, invoice checking, and the
 van fleet (inspections, repairs, fuel). It is independent and is not affiliated with or endorsed by Amazon, Paycom,
 Google or Slack.</p>
 
@@ -33,25 +34,29 @@ each only for the tools the station has given them. Anyone else who signs in can
     vehicle inspection results with their photos; vehicles (VIN, plate, mileage, repair issues and repair shops); support
     cases and invoices.</li>
   <li><b>Paycom (paycomonline.net), under your own login:</b> the schedule, punch and punch-change reports, and who is
-    clocked in: employees' names, employee codes, positions, shifts, time off and punches. It never sees or stores your
-    Paycom password.</li>
+    clocked in: employees' names, employee codes, positions, shifts, time off and punches; and personnel action forms
+    (termination dates, reasons and approval). It never sees or stores your Paycom password.</li>
   <li><b>Delivery Recognition Center (deliveryrecognitioncenter.com)</b>, only if staff turn it on: drivers' recognition
     milestones.</li>
   <li><b>The station's own Google Sheets</b>, with your Google sign-in: route log, route counts, driver names and fleet
     records.</li>
-  <li><b>Files you add yourself:</b> invoice PDFs, fuel-card exports and photos of van damage.</li>
+  <li><b>Files you add yourself:</b> invoice PDFs, fuel-card exports, photos of van damage and the station's own
+    spreadsheets being imported (including incidents, workers' compensation claims and separations).</li>
+  <li><b>What staff type in:</b> incident and injury reports, workers' compensation claim details (injury, return-to-work
+    status, days missed, claim number, insurer contacts) and separation notes.</li>
 </ul>
 
 <h2>What it changes</h2>
 <p>When staff press the button for it (or the station turns on the matching automatic run), it can roster drivers,
-mark stops as delivery attempted, add or schedule vehicle repair issues in Amazon Logistics, write entries to the
+mark stops as delivery attempted, file disputes and add or schedule vehicle repair issues in Amazon Logistics, write entries to the
 station's Google Sheets, send Slack messages and email a work list to a repair vendor.</p>
 
 <h2>Where the data goes</h2>
 <ul>
   <li><b>The station's shared database</b> (Latitude Logistics' own Google Firebase: Cloud Firestore and Storage). What
     the tools read and what staff type in is saved there so approved station computers see the same thing, including
-    drivers' hours and punches, scorecards, coaching and disciplinary notes, incident and recognition records, van
+    drivers' hours and punches, scorecards, coaching and disciplinary notes, incident, injury, workers' compensation,
+    separation and recognition records, van
     records, photos, fuel transactions and invoice results. Google runs it as a service provider to Latitude
     Logistics.</li>
   <li><b>Your computer:</b> a copy of the tools' data and your display choices, in the extension's storage.</li>
